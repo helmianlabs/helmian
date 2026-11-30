@@ -280,10 +280,13 @@ working. Please do not rename them. Other names you will see:
 ## License
 
 Source-available under the [Business Source License 1.1](LICENSE)
-(Licensor: DairyForge LLC). You may copy, modify and use it for
-non-production purposes. The Additional Use Grant is "None", so production
-use, offering it as a service, or resale needs a commercial license from
-DairyForge LLC. Version 0.1.0 converts to the Mozilla Public License 2.0 on
+(Licensor: DairyForge LLC). It is not an open source license. You may read,
+copy, modify and redistribute the code under its terms. The Additional Use
+Grant makes self-hosting and other production use free for your own personal
+use or your organization's internal business operations. Selling it, offering
+it to others as a hosted or managed service, or including it in a paid product
+or service needs a commercial license from DairyForge LLC. The
+[LICENSE](LICENSE) text controls. Version 0.1.0 converts to the Mozilla Public License 2.0 on
 its Change Date, 2030-07-29. GitHub shows the license as "Other" because
 BUSL is not in its list.
 
