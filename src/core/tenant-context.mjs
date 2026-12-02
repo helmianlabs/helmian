@@ -118,10 +118,34 @@ export async function requireActiveTenantMembership(client, contextInput) {
   return result.rows[0];
 }
 
+// Connection-class failures: the read never reached a healthy
+// database session — a dead or pooler-killed connection (the 08xxx
+// class, ECONNRESET and friends), a shutdown in progress
+// (57P01–57P03), a pool checkout that timed out, or a client still
+// sitting in an aborted transaction (25P02). These are faults of the
+// connection, not answers from the database: authorization and data
+// errors carry different codes and never land in this class. Callers
+// use the class to discard the pooled client that produced the
+// failure and to decide whether one retry on a fresh client is
+// warranted.
+const CONNECTION_ERROR_CODES = new Set([
+  '08000', '08001', '08003', '08004', '08006', '08007', '08P01',
+  '25P02', '57P01', '57P02', '57P03',
+  'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT',
+]);
+const CONNECTION_ERROR_MESSAGE = /connection (terminated|closed|ended)|client was closed|server closed the connection|timeout expired/i;
+
+export function isConnectionClassError(error) {
+  if (!error) return false;
+  if (CONNECTION_ERROR_CODES.has(error.code)) return true;
+  return CONNECTION_ERROR_MESSAGE.test(String(error.message ?? ''));
+}
+
 export async function withTenantTransaction(pool, contextInput, work) {
   if (!pool || typeof pool.connect !== 'function') throw new TypeError('pool is required');
   if (typeof work !== 'function') throw new TypeError('work must be a function');
   const client = await pool.connect();
+  let failure = null;
   try {
     await client.query('begin');
     const context = await applyTenantContext(client, contextInput);
@@ -129,14 +153,21 @@ export async function withTenantTransaction(pool, contextInput, work) {
     await client.query('commit');
     return { durability: 'committed', ...result };
   } catch (error) {
+    failure = error;
     try {
       await client.query('rollback');
     } catch {
-      // Preserve the original error; pg will discard an unusable connection.
+      // Preserve the original error; the release below discards the
+      // client when the failure is connection-class.
     }
     throw error;
   } finally {
-    client.release();
+    // A plain release returns the client to the pool exactly as it
+    // sits — including still inside an aborted transaction when the
+    // rollback above could not land — and the next checkout inherits
+    // that state (25P02). Releasing with a connection-class error
+    // makes pg discard the client instead.
+    client.release(failure && isConnectionClassError(failure) ? failure : undefined);
   }
 }
 

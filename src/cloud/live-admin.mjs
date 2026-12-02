@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Pool } from 'pg';
 import { assertExpectedNeonEndpoint } from '../core/database-target.mjs';
-import { requireActiveTenantMembership, TenantAuthorizationError, withTenantTransaction } from '../core/tenant-context.mjs';
+import { isConnectionClassError, requireActiveTenantMembership, TenantAuthorizationError, withTenantTransaction } from '../core/tenant-context.mjs';
 import { listExpectedMigrationManifest } from '../adapters/neon.mjs';
 import { inspectHelmianCloudDeployment } from './deployment-contract.mjs';
 import { createIdentityGateway } from './identity-gateway.mjs';
@@ -540,6 +540,7 @@ export async function createLiveHelmianCloudAdminHandler({
     }
     if (!claimed?.subject) throw Object.assign(new Error('Identity required'), { status: 403 });
     const client = await pool.connect();
+    let failure = null;
     try {
       // A device token's authority is its desktop link: the link was
       // minted inside one tenant by a member of it, and revoking the
@@ -580,14 +581,43 @@ export async function createLiveHelmianCloudAdminHandler({
       const actor = { subject: claimed.subject, tenantId: picked.tenant_id, role: picked.role, jobTitle: picked.job_title ?? null, attributes: { jobTitle: picked.job_title ?? null } };
       if (claimed.viaDeviceToken === true) actor.viaDeviceToken = true;
       return actor;
-    } finally { client.release(); }
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      // This resolver runs outside any transaction, so nothing ever
+      // clears a bad client it returns: released plain after a
+      // connection-class failure (a dead connection, or one still
+      // sitting in an aborted transaction — 25P02), the client goes
+      // back into the pool as-is and fails the next member's read
+      // the same way. Releasing with the error makes pg discard it.
+      client.release(failure && isConnectionClassError(failure) ? failure : undefined);
+    }
   }
 
   async function activeTenantActor(request) {
-    const actor = await deriveTenantActor(request);
-    const context = { tenantId: actor.tenantId, actorSubject: actor.subject, actorRole: actor.role, sessionId: randomUUID(), requestId: randomUUID() };
-    await withTenantTransaction(pool, context, async (client) => { await requireActiveTenantMembership(client, context); return {}; });
-    return { ...actor, sessionId: context.sessionId, requestId: context.requestId };
+    // The member session read is two pooled reads (the resolver,
+    // then the tenant transaction). A connection-class failure on
+    // either — a pooled client still sitting in an aborted
+    // transaction (25P02), a pooler-killed connection, a checkout
+    // that timed out behind the shared pool — fails the read for a
+    // member in good standing, and the client renders the resulting
+    // 503 exactly like a membership refusal. The failed attempt
+    // discards its bad client (the release-with-error in
+    // deriveTenantActor and withTenantTransaction), so one retry
+    // separates a poisoned pool slot from a real database failure.
+    // Authorization errors are answers, not faults, and are never
+    // retried.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const actor = await deriveTenantActor(request);
+        const context = { tenantId: actor.tenantId, actorSubject: actor.subject, actorRole: actor.role, sessionId: randomUUID(), requestId: randomUUID() };
+        await withTenantTransaction(pool, context, async (client) => { await requireActiveTenantMembership(client, context); return {}; });
+        return { ...actor, sessionId: context.sessionId, requestId: context.requestId };
+      } catch (error) {
+        if (attempt >= 1 || !isConnectionClassError(error)) throw error;
+      }
+    }
   }
 
   async function streamEnvoyMessages(request, response, initialActor, channelId, afterId) {
