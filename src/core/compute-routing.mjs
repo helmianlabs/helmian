@@ -14,6 +14,7 @@ export const COMPUTE_TARGETS = Object.freeze(['pc', 'runner']);
 // these can never be silently moved to the runner.
 export const PC_ONLY_CAPABILITIES = Object.freeze([
   'local-files', 'powershell', 'ollama', 'unity', 'pc-browser', 'pc-clipboard', 'phone',
+  'guard-browser', // the owner's signed-in Chrome through Helmian Guard (Hands browser_* tools)
 ]);
 
 // Capabilities the runner provides and the PC may not (or must not be relied on for).

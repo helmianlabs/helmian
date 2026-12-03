@@ -92,6 +92,11 @@ export const PHONE_COMMANDS = Object.freeze({
   'phone-logcat-clear': { mutating: true, args: {}, summary: 'clear the phone system log so the next look starts clean' },
 });
 
+// Capability a spoke reports when its Guard browser bridge is listening
+// (src/hands/browser-bridge.mjs). Whether Guard is connected right now is a
+// per-call question; the call fails cleanly if it is not.
+export const BROWSER_CAPABILITY = 'guard-browser';
+
 export const PHONE_READ_COMMANDS = Object.freeze(Object.keys(PHONE_COMMANDS).filter((id) => !PHONE_COMMANDS[id].mutating));
 export const PHONE_ACT_COMMANDS = Object.freeze(Object.keys(PHONE_COMMANDS).filter((id) => PHONE_COMMANDS[id].mutating));
 
@@ -110,7 +115,26 @@ export const TOOLS = Object.freeze({
   edit_file: { mutating: true, needs: ['local-files'], description: 'Replace exact text in a text file inside the PC workspace roots. Needs a human Guard approval.' },
   phone_look: { mutating: false, needs: ['phone'], description: 'Look at the Android phone paired with the PC: is it there, a picture of its screen, or its layout in words. Read-only.' },
   run_phone: { mutating: true, needs: ['phone'], description: 'Change something on the Android phone paired with the PC: tap, swipe, or type. Run ONE allow-listed command by id (never free text). Needs a human Guard approval.' },
+  // Guard browser control (2026-12-03): the owner's own signed-in Chrome on the
+  // PC, through the Helmian Guard extension (native host com.helmian.browser).
+  // Only sites the owner allowed in Guard's popup are visible; reads skip the
+  // approval (Troy's read-only rule), every change is a human Guard approval
+  // whose card names the site and quotes the text. Password, code and payment
+  // fields and cookies are never read or typed.
+  browser_tabs: { mutating: false, needs: [BROWSER_CAPABILITY], description: "List the open tabs in the PC's Chrome that are on sites the owner allowed in Helmian Guard (browser control): tabId, site, title, url. Other tabs are only counted. Read-only." },
+  browser_read: { mutating: false, needs: [BROWSER_CAPABILITY], description: 'Read one allowed tab: mode "text" (visible text), "tree" (buttons, links and fields with a CSS selector for each, for browser_click/browser_type), or "selector" (elements matching a CSS selector). Password, code and payment field values are never returned. Read-only.' },
+  browser_wait: { mutating: false, needs: [BROWSER_CAPABILITY], description: 'Wait (up to 25 s) until an element matching a CSS selector is visible in an allowed tab. Read-only.' },
+  browser_screenshot: { mutating: false, needs: [BROWSER_CAPABILITY], description: 'A small JPEG (base64 data URL) of an allowed tab that is the visible tab in its window. Read-only.' },
+  browser_focus: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Bring an allowed tab to the front. Needs a human Guard approval.' },
+  browser_navigate: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Open an https URL on an allowed site, in an existing allowed tab (tabId) or a new tab. Needs a human Guard approval.' },
+  browser_click: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Click one element (CSS selector) in an allowed tab. "site" is the site the tab is on and "label" the visible text of the element; Guard refuses if either does not match. Anything that posts, sends or submits also needs "postText": the exact text that will be posted (it must match what is written on the page), shown on the approval card. Needs a human Guard approval.' },
+  browser_type: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Type text into one field (CSS selector) in an allowed tab; "clear": true replaces what is there. Never into password, code or payment fields. Does not submit (use browser_click). The approval card quotes the text. Needs a human Guard approval.' },
 });
+
+export const BROWSER_READ_TOOLS = Object.freeze(Object.keys(TOOLS).filter((t) => t.startsWith('browser_') && !TOOLS[t].mutating));
+export const BROWSER_ACT_TOOLS = Object.freeze(Object.keys(TOOLS).filter((t) => t.startsWith('browser_') && TOOLS[t].mutating));
+/** browser_* tool -> the command the Guard extension runs. */
+export const BROWSER_OPS = Object.freeze({ browser_tabs: 'tabs', browser_read: 'read', browser_wait: 'wait', browser_screenshot: 'screenshot', browser_focus: 'focus', browser_navigate: 'navigate', browser_click: 'click', browser_type: 'type' });
 
 export class ArgError extends Error {}
 
@@ -226,9 +250,58 @@ export function validateArgs(tool, args = {}) {
       if (a.all != null && typeof a.all !== 'boolean') throw new ArgError('all must be a boolean');
       return { path: str(a.path, 'path', 1024), find, replace: a.replace, ...(a.all ? { all: true } : {}) };
     }
+    case 'browser_tabs':
+      return {};
+    case 'browser_read': {
+      const mode = a.mode == null ? 'text' : String(a.mode);
+      if (!['text', 'tree', 'selector'].includes(mode)) throw new ArgError('mode must be text, tree or selector');
+      const maxChars = a.maxChars == null ? 20000 : Number(a.maxChars);
+      if (!Number.isInteger(maxChars) || maxChars < 200 || maxChars > 60000) throw new ArgError('maxChars must be 200..60000');
+      return { tabId: tabIdArg(a.tabId), mode, ...(a.site != null ? { site: siteArg(a.site) } : {}), ...(mode === 'selector' ? { selector: str(a.selector, 'selector', 500) } : {}), maxChars };
+    }
+    case 'browser_wait': {
+      const timeoutMs = a.timeoutMs == null ? 10000 : Number(a.timeoutMs);
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 25000) throw new ArgError('timeoutMs must be 100..25000');
+      return { tabId: tabIdArg(a.tabId), selector: str(a.selector, 'selector', 500), timeoutMs, ...(a.site != null ? { site: siteArg(a.site) } : {}) };
+    }
+    case 'browser_screenshot':
+      return { tabId: tabIdArg(a.tabId), ...(a.site != null ? { site: siteArg(a.site) } : {}) };
+    case 'browser_focus':
+      return { tabId: tabIdArg(a.tabId), site: siteArg(a.site) };
+    case 'browser_navigate': {
+      const raw = str(a.url, 'url', 2048);
+      let u;
+      try { u = new URL(raw); } catch { throw new ArgError('url is not a valid URL'); }
+      if (u.protocol !== 'https:') throw new ArgError('only https URLs can be opened');
+      return { url: u.toString(), ...(a.tabId != null ? { tabId: tabIdArg(a.tabId) } : {}) };
+    }
+    case 'browser_click':
+      return {
+        tabId: tabIdArg(a.tabId), site: siteArg(a.site), selector: str(a.selector, 'selector', 500), label: str(a.label, 'label', 200),
+        ...(a.postText != null ? { postText: str(a.postText, 'postText', 5000) } : {}),
+      };
+    case 'browser_type': {
+      if (a.clear != null && typeof a.clear !== 'boolean') throw new ArgError('clear must be a boolean');
+      return { tabId: tabIdArg(a.tabId), site: siteArg(a.site), selector: str(a.selector, 'selector', 500), text: str(a.text, 'text', 5000), ...(a.clear ? { clear: true } : {}) };
+    }
     default:
       throw new ArgError(`unknown tool ${tool}`);
   }
+}
+
+function tabIdArg(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > 2 ** 31) throw new ArgError('tabId must be a tab id from browser_tabs');
+  return n;
+}
+
+/** A bare site host ("x.com", "www.linkedin.com"): what the approval card names. */
+function siteArg(v) {
+  const raw = str(v, 'site', 253).trim().toLowerCase();
+  let host;
+  try { host = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(raw) ? raw : `https://${raw}`).hostname; } catch { throw new ArgError('site must be a website host such as x.com'); }
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || /^\d+(\.\d+){3}$/.test(host)) throw new ArgError('site must be a website host such as x.com');
+  return host;
 }
 
 // ─── Executive Guard action + decision ───────────────────────────────────────
@@ -318,8 +391,14 @@ function contentDescriptor(text, { snippets = true, snippetMax = SNIPPET_MAX_CHA
  */
 export function describeHandsAction(tool, args, { snippets = true } = {}) {
   const legacy = (tool === 'run_powershell' || tool === 'run_phone') ? `hands ${tool} ${args.commandId}`
-    : tool === 'open_url' ? `hands ${tool} ${new URL(args.url).host}`
+    : tool === 'open_url' || tool === 'browser_navigate' ? `hands ${tool} ${new URL(args.url).host}`
+    : tool.startsWith('browser_') && args.site ? `hands ${tool} on ${args.site}`
     : `hands ${tool}`;
+  const quote = (raw) => {
+    const cleaned = String(raw ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
+    const q = sanitizeSnippet(raw, COMMAND_QUOTE_MAX_CHARS);
+    return `"${q}"${cleaned.length > COMMAND_QUOTE_MAX_CHARS ? ' …cut' : ''}`;
+  };
   let rich;
   switch (tool) {
     case 'write_file':
@@ -376,6 +455,34 @@ export function describeHandsAction(tool, args, { snippets = true } = {}) {
       rich = `hands open_url → ${u.host}${u.pathname === '/' ? '' : displayPath(u.pathname, 100)}`;
       break;
     }
+    // Browser control: the card names the site and quotes what will be typed
+    // or posted, because that text IS what the human approves. A text that
+    // trips Guard's secret shapes degrades (snippets off) to its length only,
+    // and Guard refuses typing into password fields anyway.
+    case 'browser_navigate': {
+      const u = new URL(args.url);
+      rich = `hands browser_navigate → ${u.host}${u.pathname === '/' ? '' : displayPath(u.pathname, 100)}${args.tabId != null ? ` (in tab ${args.tabId})` : ' (new tab)'}`;
+      break;
+    }
+    case 'browser_focus':
+      rich = `hands browser_focus → tab ${args.tabId} on ${args.site}`;
+      break;
+    case 'browser_click': {
+      const target = `${sanitizeSnippet(args.label, 120)} (${sanitizeSnippet(args.selector, 160)})`;
+      if (args.postText != null) {
+        rich = snippets
+          ? `hands browser_click on ${args.site}: ${target}. THIS POSTS/SUBMITS on ${args.site}: ${quote(args.postText)}`
+          : `hands browser_click on ${args.site}: ${target}. THIS POSTS/SUBMITS on ${args.site} (${String(args.postText).length} characters; text not shown)`;
+      } else {
+        rich = `hands browser_click on ${args.site}: ${target}`;
+      }
+      break;
+    }
+    case 'browser_type':
+      rich = snippets
+        ? `hands browser_type on ${args.site} into ${sanitizeSnippet(args.selector, 160)}${args.clear ? ' (replacing what is there)' : ''}: ${quote(args.text)}`
+        : `hands browser_type on ${args.site} into ${sanitizeSnippet(args.selector, 160)} (${String(args.text).length} characters; text not shown)`;
+      break;
     default:
       rich = legacy;
   }

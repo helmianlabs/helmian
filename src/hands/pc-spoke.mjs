@@ -26,8 +26,9 @@ import { constants as fsConstants, existsSync } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, hostname, platform, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { MAX_OUTPUT_BYTES, PHONE_COMMANDS, POWERSHELL_READ_CAPABILITY, TOOLS, cleanScopeSummary, isReadOnlyCall, validateArgs, verifyApproval } from '../../hands-mcp/src/shared/protocol.mjs';
+import { BROWSER_CAPABILITY, BROWSER_OPS, MAX_OUTPUT_BYTES, PHONE_COMMANDS, POWERSHELL_READ_CAPABILITY, TOOLS, cleanScopeSummary, isReadOnlyCall, validateArgs, verifyApproval } from '../../hands-mcp/src/shared/protocol.mjs';
 import { defaultRootGrantsPath, loadRootGrants } from './root-grants.mjs';
+import { createBrowserBridge } from './browser-bridge.mjs';
 
 export { defaultRootGrantsPath } from './root-grants.mjs';
 
@@ -335,7 +336,7 @@ function globToRegex(glob) {
   return new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
 }
 
-export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null, rootGrantDeviceId = null, rootGrantProvider = null, guardPublicKeyX = null, guardDeviceId = 'hands-mcp', spawnImpl = spawn, fetchImpl = fetch, now = Date.now, usedDecisionsPath = null, usedStore = null } = {}) {
+export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null, rootGrantDeviceId = null, rootGrantProvider = null, guardPublicKeyX = null, guardDeviceId = 'hands-mcp', spawnImpl = spawn, fetchImpl = fetch, now = Date.now, usedDecisionsPath = null, usedStore = null, browserBridge = null } = {}) {
   const usedDecisions = usedStore || createUsedDecisionStore({ path: usedDecisionsPath, now });
 
   // Granted roots are reloaded for every file operation, so revoking a grant
@@ -423,6 +424,7 @@ export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null
 
     // Read-only allow-listed commands (protocol.isReadOnlyCall) run without a
     // Guard decision; every other mutating job must carry a verified one.
+    let approvalClaims = null;
     if (spec.mutating && !isReadOnlyCall(job.tool, args)) {
       const v = verifyApproval({ publicKeyX: guardPublicKeyX, envelope: job.guardDecision, tool: job.tool, args, nonce: job.nonce, deviceId: guardDeviceId, now: now() });
       if (!v.ok) return { ok: false, error: `refused by the PC: ${v.error === 'no pinned Guard key' ? 'no Executive Guard key is pinned on this PC, so mutating actions are refused' : `Guard decision did not verify (${v.error})`}` };
@@ -430,6 +432,7 @@ export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null
       try { claimed = await usedDecisions.claim(v.claims.decisionId, v.claims.exp * 1000); }
       catch (e) { return { ok: false, error: `refused by the PC: ${e.message}` }; }
       if (!claimed) return { ok: false, error: 'refused by the PC: that Guard approval was already used' };
+      approvalClaims = v.claims;
       markStarted();
     }
 
@@ -630,6 +633,29 @@ export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null
           await writeFile(file, next, 'utf8');
           return { ok: true, output: `Replaced ${args.all ? count : 1} occurrence(s) in ${file}` };
         }
+        case 'browser_tabs':
+        case 'browser_read':
+        case 'browser_wait':
+        case 'browser_screenshot':
+        case 'browser_focus':
+        case 'browser_navigate':
+        case 'browser_click':
+        case 'browser_type': {
+          // Guard browser control. A changing command reaches here only behind
+          // the verified, single-use Guard decision above; the extension is
+          // told which one, and refuses a changing command without it.
+          if (!browserBridge) return { ok: false, error: 'Guard browser control is not running in this spoke (Windows only; set HELMIAN_BROWSER_BRIDGE=1 to force it).' };
+          const approval = spec.mutating ? { decisionId: String(approvalClaims?.decisionId || ''), approvalId: String(approvalClaims?.approvalId || ''), tool: job.tool } : null;
+          if (spec.mutating && !approval.decisionId) return { ok: false, error: 'refused by the PC: no verified Guard decision for this browser action' };
+          const r = await browserBridge.request(BROWSER_OPS[job.tool], args, { approval, timeoutMs: job.tool === 'browser_wait' ? args.timeoutMs + 5000 : 25000 });
+          if (!r?.ok) return { ok: false, error: `Guard: ${r?.error || 'browser command failed'}` };
+          const out = JSON.stringify(r.result ?? null, null, job.tool === 'browser_screenshot' ? 0 : 1);
+          if (Buffer.byteLength(out, 'utf8') > MAX_OUTPUT_BYTES) {
+            if (job.tool === 'browser_screenshot') return { ok: false, error: 'the screenshot is larger than 64 KB even after shrinking; use browser_read instead' };
+            return { ok: true, output: cap(out) };
+          }
+          return { ok: true, output: out };
+        }
         default:
           return { ok: false, error: 'not implemented' };
       }
@@ -714,8 +740,9 @@ export function expandRootsForScope({ roots = [], scopePick = null, driveRoots =
   return [...new Set([...roots, ...drives])];
 }
 
-async function detectCapabilities(fetchImpl) {
+async function detectCapabilities(fetchImpl, { browserBridge = null } = {}) {
   const caps = ['local-files'];
+  if (browserBridge?.status().listening) caps.push(BROWSER_CAPABILITY);
   if (platform() === 'win32') caps.push('powershell', POWERSHELL_READ_CAPABILITY, 'pc-browser');
   // The phone capability means the Android bridge answers on this PC; an
   // actually-connected phone is a per-call question (phone-status).
@@ -732,7 +759,7 @@ async function detectCapabilities(fetchImpl) {
 }
 
 /** Long-poll loop. Returns { stop }. */
-export function startSpoke({ config, fetchImpl = fetch, log = (...a) => console.log('[hands-spoke]', ...a), executor, scopeProvider = null, heartbeat = null } = {}) {
+export function startSpoke({ config, fetchImpl = fetch, log = (...a) => console.log('[hands-spoke]', ...a), executor, scopeProvider = null, heartbeat = null, browserBridge: browserBridgeOpt = undefined } = {}) {
   // A full-pc scope pick expands the configured roots to every drive root
   // that exists (expandRootsForScope); any other pick leaves them untouched.
   const roots = expandRootsForScope({
@@ -741,7 +768,14 @@ export function startSpoke({ config, fetchImpl = fetch, log = (...a) => console.
   });
   const deviceId = config.deviceId || defaultSpokeDeviceId();
   const rootGrantsPath = config.rootGrantsPath || defaultRootGrantsPath();
-  const exec = executor || createExecutor({ roots, rootGrantsPath, rootGrantDeviceId: deviceId, guardPublicKeyX: config.guardPublicKeyX || null, guardDeviceId: config.guardDeviceId || 'hands-mcp', fetchImpl, usedDecisionsPath: config.usedDecisionsPath || defaultUsedDecisionsPath() });
+  // Guard browser control (Hands browser_* tools): a local pipe the Guard
+  // extension's native host connects to. Windows by default (that is where
+  // the owner's Chrome is); HELMIAN_BROWSER_BRIDGE=0 turns it off, =1 forces it.
+  const bridgeEnv = process.env.HELMIAN_BROWSER_BRIDGE;
+  const browserBridge = browserBridgeOpt !== undefined ? browserBridgeOpt
+    : (bridgeEnv === '1' || (bridgeEnv !== '0' && platform() === 'win32' && config.browserControl !== false)) ? createBrowserBridge({ log }) : null;
+  const browserReady = browserBridge ? browserBridge.start().catch((e) => { log(`Guard browser bridge not started: ${e.message}`); }) : Promise.resolve();
+  const exec = executor || createExecutor({ roots, rootGrantsPath, rootGrantDeviceId: deviceId, guardPublicKeyX: config.guardPublicKeyX || null, guardDeviceId: config.guardDeviceId || 'hands-mcp', fetchImpl, usedDecisionsPath: config.usedDecisionsPath || defaultUsedDecisionsPath(), browserBridge });
   let stopped = false;
   let ctrl = null;
   let caps = null;
@@ -764,7 +798,7 @@ export function startSpoke({ config, fetchImpl = fetch, log = (...a) => console.
     let backoff = 1000;
     while (!stopped) {
       try {
-        if (!caps || Date.now() - capsAt > 300000) { caps = await detectCapabilities(fetchImpl); capsAt = Date.now(); }
+        if (!caps || Date.now() - capsAt > 300000) { await browserReady; caps = await detectCapabilities(fetchImpl, { browserBridge }); capsAt = Date.now(); }
         const pollScope = await provideScope().catch(() => null);
         // stop() may have landed during the scope build: a stopped loop must
         // never post again (a late poll parks server-side and can steal a job
@@ -795,7 +829,7 @@ export function startSpoke({ config, fetchImpl = fetch, log = (...a) => console.
     }
   })();
 
-  return { stop() { stopped = true; try { ctrl?.abort(); } catch {} } };
+  return { stop() { stopped = true; try { ctrl?.abort(); } catch {} browserBridge?.stop().catch(() => {}); }, browserBridge };
 }
 
 /** Exchange the hands passphrase for a spoke token and save the local config. */

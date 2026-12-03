@@ -45,6 +45,7 @@ jobs:
           New-Item -ItemType Directory -Force "$stage/bin", "$stage/src/hands", "$stage/hands-mcp/src/shared" | Out-Null
           Copy-Item 'node-dist/node-v24.22.1-win-x64/node.exe' "$stage/node.exe"
           Copy-Item 'bin/hands-spoke.mjs' "$stage/bin/"
+          Copy-Item 'bin/helmian-browser-host.mjs' "$stage/bin/"
           Copy-Item 'src/hands/*.mjs' "$stage/src/hands/"
           Copy-Item 'hands-mcp/src/shared/protocol.mjs' "$stage/hands-mcp/src/shared/"
           Copy-Item 'package.json' "$stage/package.json"

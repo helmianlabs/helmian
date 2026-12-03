@@ -3,7 +3,7 @@
 ; own page (used inside the install, never stored), pairs, pins the Executive
 ; Guard key, and sets the spoke to start at sign-in. No Helmian app needed.
 ; The workflow stages the spoke tree into .\stage before compiling:
-;   stage\node.exe, stage\bin\hands-spoke.mjs, stage\src\hands\*.mjs,
+;   stage\node.exe, stage\bin\hands-spoke.mjs, stage\bin\helmian-browser-host.mjs, stage\src\hands\*.mjs,
 ;   stage\hands-mcp\src\shared\protocol.mjs, stage\package.json,
 ;   stage\install-pair.mjs
 

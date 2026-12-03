@@ -80,6 +80,26 @@ export function buildMcpServer(hands, auth, hooks = {}) {
     (args, extra) => hands.call('make_dir', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
   server.registerTool('edit_file', { description: TOOLS.edit_file.description + DEVICE_ARG, inputSchema: { path: z.string(), find: z.string(), replace: z.string(), all: z.boolean().optional(), ...deviceSchema }, annotations: act },
     (args, extra) => hands.call('edit_file', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  // Guard browser control: the owner's signed-in Chrome on the PC (sites the
+  // owner allowed in Helmian Guard only). Reads skip the approval; every
+  // change is a human Guard approval naming the site and quoting the text.
+  const siteArg = z.string().describe('The site the tab is on, e.g. x.com (shown on the approval card; Guard refuses if the tab is elsewhere)');
+  server.registerTool('browser_tabs', { description: TOOLS.browser_tabs.description + DEVICE_ARG, inputSchema: { ...deviceSchema }, annotations: ro },
+    (args, extra) => hands.call('browser_tabs', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_read', { description: TOOLS.browser_read.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), mode: z.enum(['text', 'tree', 'selector']).optional(), selector: z.string().optional(), site: z.string().optional(), maxChars: z.number().int().optional(), ...deviceSchema }, annotations: ro },
+    (args, extra) => hands.call('browser_read', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_wait', { description: TOOLS.browser_wait.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), selector: z.string(), timeoutMs: z.number().int().optional(), site: z.string().optional(), ...deviceSchema }, annotations: ro },
+    (args, extra) => hands.call('browser_wait', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_screenshot', { description: TOOLS.browser_screenshot.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), site: z.string().optional(), ...deviceSchema }, annotations: ro },
+    (args, extra) => hands.call('browser_screenshot', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_focus', { description: TOOLS.browser_focus.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), site: siteArg, ...deviceSchema }, annotations: act },
+    (args, extra) => hands.call('browser_focus', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_navigate', { description: TOOLS.browser_navigate.description + DEVICE_ARG, inputSchema: { url: z.string(), tabId: z.number().int().optional(), ...deviceSchema }, annotations: act },
+    (args, extra) => hands.call('browser_navigate', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_click', { description: TOOLS.browser_click.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), site: siteArg, selector: z.string(), label: z.string().describe('Visible text or accessible name of the element being clicked'), postText: z.string().optional().describe('Required when the click posts, sends or submits: the exact text that will be posted'), ...deviceSchema }, annotations: act },
+    (args, extra) => hands.call('browser_click', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_type', { description: TOOLS.browser_type.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), site: siteArg, selector: z.string(), text: z.string(), clear: z.boolean().optional(), ...deviceSchema }, annotations: act },
+    (args, extra) => hands.call('browser_type', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
   server.registerTool('resume_action', { description: 'Run a mutating action that was waiting for a Guard approval, once a human approved it.', inputSchema: { requestId: z.string() }, annotations: act },
     ({ requestId }) => hands.resume(requestId, auth));
   return server;
