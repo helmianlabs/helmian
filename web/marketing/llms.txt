@@ -15,3 +15,6 @@ Helmian lets a person run Claude, ChatGPT, Grok and Gemini on one project withou
 - Helmian Site Guard: https://helmian.cloud/site-guard
 - Envoy, Helmian's team chat: https://helmian.cloud/envoy
 - Pricing: https://helmian.cloud/pricing
+- Terms: https://helmian.cloud/terms
+- Privacy: https://helmian.cloud/privacy
+- Refunds: https://helmian.cloud/refunds
