@@ -177,6 +177,11 @@
   },
   "redirects": [
     {
+      "source": "/refund",
+      "destination": "/refunds",
+      "permanent": true
+    },
+    {
       "source": "/herald/pair",
       "destination": "/app/pair",
       "permanent": false
