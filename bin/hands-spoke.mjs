@@ -22,6 +22,10 @@
 //       lists the grants that currently verify (and any that were rejected, with why).
 //   node bin/hands-spoke.mjs revoke-root-grant <grantId | absolute folder>
 //       removes a grant. Access closes immediately; no restart needed.
+//   node bin/hands-spoke.mjs browser-host install --extension-id <Guard id> [--edge]
+//       registers the "com.helmian.browser" native messaging host for this Windows user
+//       (HKCU, no admin) so Helmian Guard's browser control can reach this spoke.
+//       Separate from AutoNudge's com.helmian.spoke. Turn it on in the Guard popup.
 //   node bin/hands-spoke.mjs            run in the foreground (the HelmianBridge service runs it for you)
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
@@ -32,6 +36,7 @@ import { activateRootGrant, createRootRequest, loadRootGrants, revokeRootGrant, 
 import { verifyRootGrant } from '../hands-mcp/src/shared/protocol.mjs';
 import { looksLikePairCode, openProviderLogin, providerStatus } from '../src/hands/provider-cli.mjs';
 import { installAgentOsTargets, AGENT_OS_TARGETS } from '../src/core/agent-os.mjs';
+import { installBrowserHost, isExtensionId } from '../src/hands/browser-host-install.mjs';
 
 function flag(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -120,6 +125,15 @@ if (cmd === 'pair') {
   const r = await revokeRootGrant({ path: grantsPath, selector });
   if (!r.removed) { console.error(`No grant matched "${selector}". Nothing changed.`); process.exit(2); }
   console.log(`Revoked ${r.removed} grant(s). Access to that folder is closed now; ${r.remaining} grant(s) remain.`);
+} else if (cmd === 'browser-host') {
+  const sub = process.argv[3];
+  const ids = String(flag('extension-id') || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (sub !== 'install' || !ids.length || !ids.every(isExtensionId)) {
+    console.error('Usage: browser-host install --extension-id <32-letter Helmian Guard id from chrome://extensions>[,<another id>] [--edge]');
+    process.exit(2);
+  }
+  const r = await installBrowserHost({ extensionIds: ids, edge: process.argv.includes('--edge') });
+  console.log(`Registered com.helmian.browser for ${r.allowedOrigins.join(', ')} (${r.registered.join(', ')}). Manifest: ${r.manifestPath}. Restart Chrome's Guard (or Chrome) and turn on Browser control in the Guard popup.`);
 } else {
   const config = await readSpokeConfig();
   if (!config) { console.error('Not paired. Run: node bin/hands-spoke.mjs pair'); process.exit(2); }
