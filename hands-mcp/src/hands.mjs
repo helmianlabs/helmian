@@ -37,7 +37,7 @@ const HOLD_OPEN_DEFAULT_MS = DEFAULT_PENDING_TTL_MS - 60 * 1000;
 // one approval run exactly once (held-open call, resume_action or watcher).
 const WATCH_DEFAULT_MS = 15 * 1000;
 
-export function createHands({ config, guard, hub, audit, mailer = null, mailboxFor = null }, { holdOpenWaitMs, watchIntervalMs } = {}) {
+export function createHands({ config, guard, hub, audit, mailer = null, mailboxFor = null, browserCredentials = null }, { holdOpenWaitMs, watchIntervalMs } = {}) {
   // requestId -> { tool, args, nonce, approvalId, clientId, createdAt, state, mailTo, holding }
   // state: 'waiting' (undecided) -> 'claimed' (one completion path won) -> 'done' (tombstone)
   const pending = new Map();
@@ -129,7 +129,10 @@ export function createHands({ config, guard, hub, audit, mailer = null, mailboxF
     // Caller targeting (bite 2b): a validated `device` argument overrides the
     // slot with the exact device the caller named.
     const targetDeviceId = namedTarget || hub.presence().pc?.deviceId || null;
-    const result = await hub.dispatch({ requestId, tool, args, nonce: nonce ?? null, guardDecision: envelope ?? null, guardDeviceId: config.guard.deviceId, targetDeviceId }, { onLate });
+    // Vault sign-in: a single-use ticket rides with the job, outside the
+    // Guard-hashed args, bound to this device and the approved site.
+    const credentialTicket = tool === 'browser_sign_in' && decisionId && browserCredentials ? browserCredentials.issue({ deviceId: targetDeviceId, site: args?.site, requestId }) : null;
+    const result = await hub.dispatch({ requestId, tool, args, nonce: nonce ?? null, guardDecision: envelope ?? null, guardDeviceId: config.guard.deviceId, targetDeviceId, ...(credentialTicket ? { credentialTicket } : {}) }, { onLate });
     audit.append({ event: result.ok ? 'executed' : 'failed', requestId, tool, clientId, deviceId: result.targetDeviceId || undefined, error: result.error || undefined });
     if (decisionId) {
       if (result.timedOut && !result.pickedUp) await reportRefused({ requestId, tool, decisionId, nonce, reason: 'the PC did not pick the job up in time' });

@@ -37,7 +37,7 @@ const GUARD_ID = 'abcdefghijklmnopabcdefghijklmnop';
 
 test('catalog: reads are read-only, changes are mutating, all need the guard-browser capability', () => {
   assert.deepEqual([...BROWSER_READ_TOOLS], ['browser_tabs', 'browser_read', 'browser_wait', 'browser_screenshot']);
-  assert.deepEqual([...BROWSER_ACT_TOOLS], ['browser_focus', 'browser_navigate', 'browser_click', 'browser_type']);
+  assert.deepEqual([...BROWSER_ACT_TOOLS], ['browser_focus', 'browser_navigate', 'browser_click', 'browser_type', 'browser_sign_in']);
   for (const t of [...BROWSER_READ_TOOLS, ...BROWSER_ACT_TOOLS]) assert.deepEqual(TOOLS[t].needs, [BROWSER_CAPABILITY], t);
 });
 

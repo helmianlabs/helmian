@@ -129,12 +129,13 @@ export const TOOLS = Object.freeze({
   browser_navigate: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Open an https URL on an allowed site, in an existing allowed tab (tabId) or a new tab. Needs a human Guard approval.' },
   browser_click: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Click one element (CSS selector) in an allowed tab. "site" is the site the tab is on and "label" the visible text of the element; Guard refuses if either does not match. Anything that posts, sends or submits also needs "postText": the exact text that will be posted (it must match what is written on the page), shown on the approval card. Needs a human Guard approval.' },
   browser_type: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Type text into one field (CSS selector) in an allowed tab; "clear": true replaces what is there. Never into password, code or payment fields. Does not submit (use browser_click). The approval card quotes the text. Needs a human Guard approval.' },
+  browser_sign_in: { mutating: true, needs: [BROWSER_CAPABILITY], description: 'Sign Troy into one of his own accounts: fill the sign-in form in an allowed tab ("site" is the site the tab is on) with the login saved for that site in the Helmian vault. Guard must have "Let AIs sign in from the vault" switched on and the site allowed. Fills only; never presses Sign in (use browser_click, its own approval) and stops at 2-step codes and captchas for Troy to finish. The login is never shown to you or returned. Needs a human Guard approval.' },
 });
 
 export const BROWSER_READ_TOOLS = Object.freeze(Object.keys(TOOLS).filter((t) => t.startsWith('browser_') && !TOOLS[t].mutating));
 export const BROWSER_ACT_TOOLS = Object.freeze(Object.keys(TOOLS).filter((t) => t.startsWith('browser_') && TOOLS[t].mutating));
 /** browser_* tool -> the command the Guard extension runs. */
-export const BROWSER_OPS = Object.freeze({ browser_tabs: 'tabs', browser_read: 'read', browser_wait: 'wait', browser_screenshot: 'screenshot', browser_focus: 'focus', browser_navigate: 'navigate', browser_click: 'click', browser_type: 'type' });
+export const BROWSER_OPS = Object.freeze({ browser_tabs: 'tabs', browser_read: 'read', browser_wait: 'wait', browser_screenshot: 'screenshot', browser_focus: 'focus', browser_navigate: 'navigate', browser_click: 'click', browser_type: 'type', browser_sign_in: 'fill_login' });
 
 export class ArgError extends Error {}
 
@@ -280,6 +281,9 @@ export function validateArgs(tool, args = {}) {
         tabId: tabIdArg(a.tabId), site: siteArg(a.site), selector: str(a.selector, 'selector', 500), label: str(a.label, 'label', 200),
         ...(a.postText != null ? { postText: str(a.postText, 'postText', 5000) } : {}),
       };
+    case 'browser_sign_in':
+      // Only the tab and the site: the login itself never travels in a tool call.
+      return { tabId: tabIdArg(a.tabId), site: siteArg(a.site) };
     case 'browser_type': {
       if (a.clear != null && typeof a.clear !== 'boolean') throw new ArgError('clear must be a boolean');
       return { tabId: tabIdArg(a.tabId), site: siteArg(a.site), selector: str(a.selector, 'selector', 500), text: str(a.text, 'text', 5000), ...(a.clear ? { clear: true } : {}) };
@@ -478,6 +482,9 @@ export function describeHandsAction(tool, args, { snippets = true } = {}) {
       }
       break;
     }
+    case 'browser_sign_in':
+      rich = `hands browser_sign_in on ${args.site}: fill Troy's saved ${args.site} login from the Helmian vault into the sign-in form in tab ${args.tabId}. Fills only, does not press Sign in; stops at 2-step codes and captchas`;
+      break;
     case 'browser_type':
       rich = snippets
         ? `hands browser_type on ${args.site} into ${sanitizeSnippet(args.selector, 160)}${args.clear ? ' (replacing what is there)' : ''}: ${quote(args.text)}`

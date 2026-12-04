@@ -27,6 +27,10 @@ export const BROWSER_CAPABILITY = 'guard-browser';
 export const BROWSER_COMMAND_TYPE = 'helmian:browser-command';
 export const BROWSER_RESULT_TYPE = 'helmian:browser-result';
 export const BROWSER_HELLO_TYPE = 'helmian:browser-hello';
+// Vault sign-in: Guard asks for the login of the command it is running; the
+// spoke answers once, on the same connection, and never logs the answer.
+export const BROWSER_CREDENTIAL_REQUEST_TYPE = 'helmian:browser-credential-request';
+export const BROWSER_CREDENTIAL_TYPE = 'helmian:browser-credential';
 export const MAX_LINE_BYTES = 4 * 1024 * 1024;
 
 export function defaultBrowserSessionPath() {
@@ -95,6 +99,24 @@ export function createBrowserBridge({
     pending.clear();
   }
 
+  async function answerCredential(sock, id) {
+    const p = pending.get(id);
+    let reply;
+    if (!p || typeof p.credential !== 'function' || p.credentialUsed) {
+      reply = { ok: false, error: 'no vault sign-in is waiting for that command' };
+    } else {
+      p.credentialUsed = true; // one login per approved command
+      try { reply = await p.credential(); } catch (e) { reply = { ok: false, error: e?.message || 'vault request failed' }; }
+    }
+    const out = reply?.ok === true
+      ? { type: BROWSER_CREDENTIAL_TYPE, id, ok: true, username: String(reply.username ?? ''), password: String(reply.password ?? '') }
+      : { type: BROWSER_CREDENTIAL_TYPE, id, ok: false, error: String(reply?.error || 'not available').slice(0, 300) };
+    reply = null;
+    if (active?.sock === sock) { try { writeLine(sock, out); } catch { /* host gone */ } }
+    out.password = '';
+    out.username = '';
+  }
+
   function onConnection(sock) {
     const nonce = randomBytes(16).toString('hex');
     let authed = false;
@@ -115,6 +137,10 @@ export function createBrowserBridge({
       }
       if (msg?.type === BROWSER_HELLO_TYPE) {
         if (active?.sock === sock) active.hello = { version: String(msg.version || ''), protocol: Number(msg.protocol) || 0 };
+        return;
+      }
+      if (msg?.type === BROWSER_CREDENTIAL_REQUEST_TYPE && msg.id != null) {
+        void answerCredential(sock, String(msg.id));
         return;
       }
       if (msg?.type === BROWSER_RESULT_TYPE && msg.id != null) {
@@ -163,7 +189,7 @@ export function createBrowserBridge({
     } catch { /* already gone */ }
   }
 
-  function request(op, args = {}, { approval = null, timeoutMs = 25000 } = {}) {
+  function request(op, args = {}, { approval = null, timeoutMs = 25000, credential = null } = {}) {
     if (!active) {
       return Promise.reject(new Error('Guard browser control is not connected on this PC. In Chrome: Helmian Guard popup > Browser control > turn it on and allow the site; the browser host must be installed (node bin/hands-spoke.mjs browser-host install --extension-id <Guard id>).'));
     }
@@ -171,7 +197,7 @@ export function createBrowserBridge({
     const reqId = `b${Date.now().toString(36)}${seq}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { pending.delete(reqId); reject(new Error(`Guard did not answer browser ${op} within ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
-      pending.set(reqId, { resolve, reject, timer });
+      pending.set(reqId, { resolve, reject, timer, credential: typeof credential === 'function' ? credential : null, credentialUsed: false });
       try {
         writeLine(active.sock, { type: BROWSER_COMMAND_TYPE, id: reqId, op, args, ...(approval ? { approval } : {}) });
       } catch (e) {

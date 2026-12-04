@@ -70,6 +70,17 @@ export function loadConfig(env = process.env) {
       timeoutMs: Number(env.GUARD_TIMEOUT_MS || 5000),
       approvalWaitMs: Number(env.GUARD_APPROVAL_WAIT_MS || 45000),
     }),
+    // Vault sign-in (browser_sign_in): the Helmian credential service the hub
+    // resolves site logins from. All four set = on; any missing = off (the
+    // tool then answers that vault sign-in is not set up). The service token
+    // lives only in the hub's env file, never in code or mail.
+    vault: Object.freeze({
+      url: (env.HANDS_CREDENTIAL_SERVICE_URL || '').trim() || null,
+      serviceToken: (env.HANDS_CREDENTIAL_SERVICE_TOKEN || '').trim() || null,
+      tenantId: (env.HANDS_VAULT_TENANT_ID || '').trim() || null,
+      actorSubject: (env.HANDS_VAULT_ACTOR_SUBJECT || '').trim() || null,
+      actorRole: (env.HANDS_VAULT_ACTOR_ROLE || 'owner').trim(),
+    }),
     stateDir: (env.STATE_DIR || '/data').replace(/\/+$/, ''),
     port: parseInt(env.PORT || '8090', 10),
     mcpPath: '/mcp',

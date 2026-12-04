@@ -100,12 +100,14 @@ export function buildMcpServer(hands, auth, hooks = {}) {
     (args, extra) => hands.call('browser_click', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
   server.registerTool('browser_type', { description: TOOLS.browser_type.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), site: siteArg, selector: z.string(), text: z.string(), clear: z.boolean().optional(), ...deviceSchema }, annotations: act },
     (args, extra) => hands.call('browser_type', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
+  server.registerTool('browser_sign_in', { description: TOOLS.browser_sign_in.description + DEVICE_ARG, inputSchema: { tabId: z.number().int(), site: siteArg, ...deviceSchema }, annotations: act },
+    (args, extra) => hands.call('browser_sign_in', args, auth, { signal: pickSignal(hooks.signal, extra?.signal) }));
   server.registerTool('resume_action', { description: 'Run a mutating action that was waiting for a Guard approval, once a human approved it.', inputSchema: { requestId: z.string() }, annotations: act },
     ({ requestId }) => hands.resume(requestId, auth));
   return server;
 }
 
-export function createApp({ config, oauth, hands, hub, spokeTokens }) {
+export function createApp({ config, oauth, hands, hub, spokeTokens, browserCredentials = null }) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -191,6 +193,16 @@ export function createApp({ config, oauth, hands, hub, spokeTokens }) {
       return;
     }
     res.json({ job });
+  });
+  // Vault sign-in: the spoke trades the single-use ticket that came with an
+  // approved browser_sign_in job for that site's login, once. No ticket, no
+  // login; nothing here is logged.
+  app.post('/spoke/v1/browser-credential', spokeAuth, express.json({ limit: '4kb' }), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!browserCredentials) return res.status(404).json({ ok: false, error: 'vault sign-in is not set up on this Hands hub' });
+    const r = await browserCredentials.fetch({ ticket: String(req.body?.ticket || ''), deviceId: req.spokeDevice, site: String(req.body?.site || '') });
+    if (!r.ok) return res.status(r.status || 403).json({ ok: false, error: r.error });
+    return res.json({ ok: true, username: r.username, password: r.password });
   });
   app.post('/spoke/v1/result', spokeAuth, express.json({ limit: '256kb' }), (req, res) => {
     // Device binding: only the device the job was created for may report its
