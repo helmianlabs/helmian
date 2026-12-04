@@ -336,7 +336,27 @@ function globToRegex(glob) {
   return new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
 }
 
-export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null, rootGrantDeviceId = null, rootGrantProvider = null, guardPublicKeyX = null, guardDeviceId = 'hands-mcp', spawnImpl = spawn, fetchImpl = fetch, now = Date.now, usedDecisionsPath = null, usedStore = null, browserBridge = null } = {}) {
+/**
+ * Ask the hub for the login behind a single-use vault ticket. The answer is
+ * { ok, username?, password?, error? }; it goes straight to Guard and is
+ * never logged or stored here.
+ */
+export async function fetchBrowserCredentialFromHub({ url, token, fetchImpl = fetch, timeoutMs = 45000 }, { ticket, site }) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`${url}/spoke/v1/browser-credential`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ ticket, site }), signal: ctrl.signal });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok !== true) return { ok: false, error: String(body.error || `the hub answered ${res.status}`).slice(0, 300) };
+    return { ok: true, username: typeof body.username === 'string' ? body.username : '', password: typeof body.password === 'string' ? body.password : '' };
+  } catch (e) {
+    return { ok: false, error: ctrl.signal.aborted ? 'the hub did not answer in time' : e.message };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null, rootGrantDeviceId = null, rootGrantProvider = null, guardPublicKeyX = null, guardDeviceId = 'hands-mcp', spawnImpl = spawn, fetchImpl = fetch, now = Date.now, usedDecisionsPath = null, usedStore = null, browserBridge = null, fetchBrowserCredential = null } = {}) {
   const usedDecisions = usedStore || createUsedDecisionStore({ path: usedDecisionsPath, now });
 
   // Granted roots are reloaded for every file operation, so revoking a grant
@@ -640,14 +660,29 @@ export function createExecutor({ roots, grantedRoots = [], rootGrantsPath = null
         case 'browser_focus':
         case 'browser_navigate':
         case 'browser_click':
-        case 'browser_type': {
+        case 'browser_type':
+        case 'browser_sign_in': {
           // Guard browser control. A changing command reaches here only behind
           // the verified, single-use Guard decision above; the extension is
           // told which one, and refuses a changing command without it.
           if (!browserBridge) return { ok: false, error: 'Guard browser control is not running in this spoke (Windows only; set HELMIAN_BROWSER_BRIDGE=1 to force it).' };
           const approval = spec.mutating ? { decisionId: String(approvalClaims?.decisionId || ''), approvalId: String(approvalClaims?.approvalId || ''), tool: job.tool } : null;
           if (spec.mutating && !approval.decisionId) return { ok: false, error: 'refused by the PC: no verified Guard decision for this browser action' };
-          const r = await browserBridge.request(BROWSER_OPS[job.tool], args, { approval, timeoutMs: job.tool === 'browser_wait' ? args.timeoutMs + 5000 : 25000 });
+          // Vault sign-in: Guard asks for the login just-in-time over the pipe;
+          // the spoke fetches it from the hub with the single-use ticket the hub
+          // bound to THIS approved job, hands it to Guard once, and keeps nothing.
+          // It is never logged and never part of the job's result.
+          let credential = null;
+          if (job.tool === 'browser_sign_in') {
+            const ticket = typeof job.credentialTicket === 'string' ? job.credentialTicket : '';
+            credential = async () => {
+              if (!ticket) return { ok: false, error: 'the Hands hub issued no vault ticket for this sign-in (vault sign-in is not set up on the hub)' };
+              if (typeof fetchBrowserCredential !== 'function') return { ok: false, error: 'this spoke cannot reach the vault' };
+              try { return await fetchBrowserCredential({ ticket, site: args.site }); } catch (e) { return { ok: false, error: `vault request failed: ${e.message}` }; }
+            };
+          }
+          const timeoutMs = job.tool === 'browser_wait' ? args.timeoutMs + 5000 : job.tool === 'browser_sign_in' ? 60000 : 25000;
+          const r = await browserBridge.request(BROWSER_OPS[job.tool], args, { approval, timeoutMs, ...(credential ? { credential } : {}) });
           if (!r?.ok) return { ok: false, error: `Guard: ${r?.error || 'browser command failed'}` };
           const out = JSON.stringify(r.result ?? null, null, job.tool === 'browser_screenshot' ? 0 : 1);
           if (Buffer.byteLength(out, 'utf8') > MAX_OUTPUT_BYTES) {
@@ -775,7 +810,7 @@ export function startSpoke({ config, fetchImpl = fetch, log = (...a) => console.
   const browserBridge = browserBridgeOpt !== undefined ? browserBridgeOpt
     : (bridgeEnv === '1' || (bridgeEnv !== '0' && platform() === 'win32' && config.browserControl !== false)) ? createBrowserBridge({ log }) : null;
   const browserReady = browserBridge ? browserBridge.start().catch((e) => { log(`Guard browser bridge not started: ${e.message}`); }) : Promise.resolve();
-  const exec = executor || createExecutor({ roots, rootGrantsPath, rootGrantDeviceId: deviceId, guardPublicKeyX: config.guardPublicKeyX || null, guardDeviceId: config.guardDeviceId || 'hands-mcp', fetchImpl, usedDecisionsPath: config.usedDecisionsPath || defaultUsedDecisionsPath(), browserBridge });
+  const exec = executor || createExecutor({ roots, rootGrantsPath, rootGrantDeviceId: deviceId, guardPublicKeyX: config.guardPublicKeyX || null, guardDeviceId: config.guardDeviceId || 'hands-mcp', fetchImpl, usedDecisionsPath: config.usedDecisionsPath || defaultUsedDecisionsPath(), browserBridge, fetchBrowserCredential: (req) => fetchBrowserCredentialFromHub({ url: config.url, token: config.token, fetchImpl }, req) });
   let stopped = false;
   let ctrl = null;
   let caps = null;
