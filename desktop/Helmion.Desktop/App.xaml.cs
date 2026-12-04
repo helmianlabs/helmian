@@ -5,6 +5,8 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Helmion.Desktop.Core;
 using Helmion.LocalService.Protocol;
+using Velopack;
+using Velopack.Sources;
 
 namespace Helmion.Desktop;
 
@@ -176,15 +178,19 @@ public partial class App : Application
             return;
         }
 
-        // Show the shell first, then auto-start the named-pipe service so the
-        // sidebar can flip to ONLINE without a manual "Connect" click.
-        MainWindow = new MainWindow();
+        // Show the shell first, then auto-start the named-pipe service so
+        // its state can land on the shell's chrome bar without a manual
+        // "Connect" click. The shell's surface is helmian.cloud itself
+        // (CloudShellWindow); the native MainWindow remains for the
+        // PC-specific panels and opens from the shell's chrome bar.
+        MainWindow = new CloudShellWindow();
         MainWindow.Show();
         _ = PrestartLocalServiceAsync();
         // A desktop left linked from an earlier run brings its PC bridge
         // back with the app — no fresh link needed (BridgeHost no-ops
         // when this computer is not linked).
         BridgeHost.EnsureStarted();
+        _ = CheckForUpdatesAsync();
     }
 
     private static async Task PrestartLocalServiceAsync()
@@ -202,6 +208,14 @@ public partial class App : Application
                         $"Protocol v{hello.ProtocolVersion} · named pipe connected");
                 });
             }
+            else if (Current?.MainWindow is CloudShellWindow shell)
+            {
+                await shell.Dispatcher.InvokeAsync(() =>
+                {
+                    shell.SetLocalServiceStatus(
+                        $"online · protocol v{hello.ProtocolVersion} · named pipe connected");
+                });
+            }
         }
         catch
         {
@@ -213,6 +227,55 @@ public partial class App : Application
                         "Local service did not auto-start — use Retry local service");
                 });
             }
+            else if (Current?.MainWindow is CloudShellWindow shell)
+            {
+                await shell.Dispatcher.InvokeAsync(() =>
+                {
+                    shell.SetLocalServiceStatus(
+                        "did not auto-start — open the desktop console to retry");
+                });
+            }
+        }
+    }
+
+    /// <summary>
+    /// Velopack self-update, checked once per launch on the interactive
+    /// path only (never in the headless smoke paths, which must stay
+    /// offline and deterministic). The app reads the helmianlabs/helmian
+    /// GitHub Releases feed, downloads a newer release in the background,
+    /// and applies it when this process exits, so the next launch is the
+    /// new version — the desktop copy can no longer sit a month behind
+    /// the cloud it mirrors.
+    ///
+    /// Every failure is swallowed on purpose: offline, a non-Velopack
+    /// install (the Inno and portable builds carry no Velopack metadata,
+    /// so IsInstalled is false there), or an unreachable feed must leave
+    /// the running copy exactly as it was. Updating may never take the
+    /// app down.
+    /// </summary>
+    private static async Task CheckForUpdatesAsync()
+    {
+        try
+        {
+            var manager = new UpdateManager(
+                new GithubSource("https://github.com/helmianlabs/helmian", null, false));
+            if (!manager.IsInstalled)
+            {
+                return;
+            }
+
+            var update = await manager.CheckForUpdatesAsync().ConfigureAwait(false);
+            if (update is null)
+            {
+                return;
+            }
+
+            await manager.DownloadUpdatesAsync(update).ConfigureAwait(false);
+            manager.WaitExitThenApplyUpdates(update);
+        }
+        catch
+        {
+            // See the summary: an update failure is not an app failure.
         }
     }
 

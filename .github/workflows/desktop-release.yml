@@ -57,6 +57,52 @@ jobs:
         shell: pwsh
         run: ./desktop/scripts/publish.ps1
 
+      - name: Publish Velopack flavor (multi-file; Velopack cannot update a single-file exe)
+        shell: pwsh
+        run: |
+          dotnet publish desktop/Helmion.Desktop/Helmion.Desktop.csproj --configuration Release --runtime win-x64 --self-contained true --output artifacts/velopack-app --nologo -p:PublishSingleFile=false -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { throw 'Velopack flavor publish failed' }
+
+      - name: Assemble Velopack pack directory
+        shell: pwsh
+        run: |
+          # The pack directory is the proven publish.ps1 tree (all three
+          # exes, the Node bridge app, voice assets) with only the Helmian
+          # app binaries swapped from the single-file build to the
+          # multi-file build Velopack can service.
+          $packDir = "artifacts/velopack-pack"
+          Copy-Item "artifacts/Helmion-Pilot-win-x64-self-contained" $packDir -Recurse
+          # Root files: the multi-file Helmian app plus its runtime. The
+          # local service set keeps the proven single-file build from
+          # publish.ps1, so nothing named for the service is overlaid.
+          Get-ChildItem "artifacts/velopack-app" -File | Where-Object {
+            $_.Name -notlike "Helmion Local Service*" -and
+            $_.Name -notlike "Helmion.LocalService*" -and
+            $_.Name -notlike "Helmion.ArtifactStudio*" -and
+            $_.Name -notlike "IO.Ably*"
+          } | Copy-Item -Destination $packDir -Force
+          # WebView2's native loader lives under runtimes/ in the
+          # multi-file publish; merge it into the pack tree's runtimes/
+          # (which otherwise holds the voice assets).
+          if (Test-Path "artifacts/velopack-app/runtimes") {
+            Copy-Item "artifacts/velopack-app/runtimes/*" (Join-Path $packDir "runtimes") -Recurse -Force
+          }
+          # Any remaining folders the multi-file publish produced
+          # (satellite assemblies and the like) that the single-file
+          # tree does not have.
+          Get-ChildItem "artifacts/velopack-app" -Directory | Where-Object {
+            $_.Name -ne "runtimes" -and -not (Test-Path (Join-Path $packDir $_.Name))
+          } | Copy-Item -Destination $packDir -Recurse
+
+      - name: Pack Velopack release
+        shell: pwsh
+        run: |
+          dotnet tool install --global vpk --version 1.2.161
+          if ($LASTEXITCODE -ne 0) { throw 'vpk tool install failed' }
+          vpk pack --packId Helmian --packVersion ${{ steps.ver.outputs.version }} --packDir artifacts/velopack-pack --mainExe Helmian.exe --packTitle Helmian --icon desktop/Helmion.Desktop/Assets/Helmion.ico --outputDir artifacts/velopack
+          if ($LASTEXITCODE -ne 0) { throw 'vpk pack failed' }
+          Get-ChildItem artifacts/velopack
+
       - name: Sign executables (only if certificate secrets are configured)
         if: ${{ env.HAS_CERT == 'true' }}
         env:
@@ -124,11 +170,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: helmian-windows-${{ steps.ver.outputs.version }}
-          path: artifacts/installer/*
+          path: |
+            artifacts/installer/*
+            artifacts/velopack/*
 
       - name: Publish GitHub Release (tags only)
         if: ${{ github.ref_type == 'tag' }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
-        run: gh release create "$env:GITHUB_REF_NAME" artifacts/installer/* --title "Helmian $env:GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: gh release create "$env:GITHUB_REF_NAME" artifacts/installer/* artifacts/velopack/* --title "Helmian $env:GITHUB_REF_NAME" --generate-notes --verify-tag
