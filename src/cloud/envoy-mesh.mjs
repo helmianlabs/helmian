@@ -76,6 +76,8 @@ const WORK_WINDOW_MS = 30 * 60 * 1000;
 // claimable again with half the window still to run, so the work
 // is re-offered while it can still be answered.
 export const WORK_CLAIM_TTL_MS = 15 * 60 * 1000;
+export const ENVOY_DEFER = Symbol.for('helmian.envoy.defer');
+const HELM_SEARCH_CLAIM_TTL_MS = 90_000;
 const MSG_COLS = 'id, channel_id, author_subject, author_kind, body, idempotency_key, created_at, metadata';
 
 let sharedPool = null;
@@ -310,7 +312,7 @@ async function insertMessage(client, { tenantId, channelId, subject, kind, body,
 // statement does not return is a pair this poll did not win.
 // Returns the set of won "messageId|seat" keys. Exported so the
 // shape can be pinned without a database.
-export async function claimWorkItems(client, { tenantId, claimedBy, at, items }) {
+export async function claimWorkItems(client, { tenantId, claimedBy, at, items, ttlMs = WORK_CLAIM_TTL_MS }) {
   const wanted = new Map();
   for (const item of items ?? []) {
     for (const seat of item.seats ?? []) {
@@ -321,7 +323,7 @@ export async function claimWorkItems(client, { tenantId, claimedBy, at, items })
   const won = new Set();
   if (!wanted.size) return won;
   const claimedAt = new Date(at).toISOString();
-  const expiresAt = new Date(at + WORK_CLAIM_TTL_MS).toISOString();
+  const expiresAt = new Date(at + ttlMs).toISOString();
   const tuples = [];
   const vals = [];
   for (const { channelId, messageId, seat } of wanted.values()) {
@@ -947,7 +949,7 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
       // nothing through Helm.
       const helmMarkSpecs = [];
       const helmMissJobs = [];
-      const helmSearchFileJobs = [];
+      const deferredHelmSearchJobs = [];
       // Maestro settle watching (fix programme bite M4, DESIGN
       // 2.3): the channels this poll serves, collected as the
       // computation walks them. After the result is computed,
@@ -1088,33 +1090,10 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
           // lookup that failed (entries null) never searches:
           // the records might have held the answer, and
           // searching past a broken read would paper over it.
-          // The search runs here, in the dispatch computation
-          // — no transaction is open, so the bounded external
-          // call costs the poll no database time — and when it
-          // serves, its answer replaces the line and files no
-          // miss; the answer's own filing rides the deferred
-          // tail through the Librarian, collected by the
-          // callers below from `searchFiling`, and only when
-          // the serving provider's terms posture allows filing
-          // (helm-search.mjs: an Exa answer is answered from
-          // but not filed).
+          // External search is enrichment, not a prerequisite for returning
+          // guarded vendor work to its polling runner.
           if (Array.isArray(entries) && factAnswer.body === HELM_AVAILABILITY_LINE) {
-            const searched = await helmSearchAnswer({
-              search: await loadHelmSearcher(),
-              question,
-              ...(helmLogImpl ? { log: helmLogImpl } : {}),
-            });
-            if (searched) {
-              return {
-                body: searched.body,
-                fileMiss: false,
-                searchFiling: {
-                  provider: searched.provider,
-                  mayFileAnswers: searched.mayFileAnswers,
-                  sources: searched.sources,
-                },
-              };
-            }
+            return { ...factAnswer, deferSearch: true };
           }
           return factAnswer;
         }
@@ -1150,6 +1129,20 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
           }),
           fileMiss: false,
         };
+      };
+      // Preserve existing routing and Guard decisions. Only external search
+      // misses move to the deferred tail; record answers keep their order.
+      const recordHelmAnswer = async (input, due, mark = false) => {
+        const { channel, message } = input;
+        const answer = await helmAnswerFor(input);
+        const job = { channelId: String(channel.id), channelTitle: channel.title, messageId: message.id, humanSubject: message.authorSubject, humanName: message.authorName ?? null, question: message.body };
+        if (answer.deferSearch) {
+          deferredHelmSearchJobs.push({ message, due, mark, job, fallback: answer });
+          return;
+        }
+        insertSpecs.push(helmAnswerSpec({ tenantId: actor.tenantId, channelId: job.channelId, message, due, body: answer.body }));
+        if (mark) helmMarkSpecs.push({ channelId: job.channelId, messageId: message.id, senderSubject: message.authorSubject });
+        if (answer.fileMiss) helmMissJobs.push(job);
       };
       for (const entry of seating) {
         const { config, customByHandle, isWanted } = entry;
@@ -1310,10 +1303,7 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
     // question went unanswered.
     if (message.authorKind === 'human' && message.metadata?.helmOnly) {
       if (!respondedTo.has(String(message.id))) {
-        const helmAnswer = await helmAnswerFor({ channel, config, customByHandle, rows, answered, message });
-        insertSpecs.push(helmAnswerSpec({ tenantId: actor.tenantId, channelId: String(channel.id), message, due: 'alone', body: helmAnswer.body }));
-        if (helmAnswer.fileMiss) helmMissJobs.push({ channelId: String(channel.id), messageId: message.id, humanSubject: message.authorSubject, question: message.body });
-        if (helmAnswer.searchFiling?.mayFileAnswers) helmSearchFileJobs.push({ channelId: String(channel.id), channelTitle: channel.title, messageId: message.id, humanSubject: message.authorSubject, humanName: message.authorName ?? null, question: message.body, answer: helmAnswer.body, sources: helmAnswer.searchFiling.sources, provider: helmAnswer.searchFiling.provider, at: new Date(now()).toISOString() });
+        await recordHelmAnswer({ channel, config, customByHandle, rows, answered, message }, 'alone');
       }
       continue;
     }
@@ -1420,11 +1410,7 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
             ? helmDue(message, { vendorDue: due, answered: respondedTo.has(String(message.id)) })
             : null;
           if (helm === 'alone' || helm === 'last-resort') {
-            const helmAnswer = await helmAnswerFor({ channel, config, customByHandle, rows, answered, message });
-            insertSpecs.push(helmAnswerSpec({ tenantId: actor.tenantId, channelId: String(channel.id), message, due: helm, body: helmAnswer.body }));
-            if (helm === 'alone') helmMarkSpecs.push({ channelId: String(channel.id), messageId: message.id, senderSubject: message.authorSubject });
-            if (helmAnswer.fileMiss) helmMissJobs.push({ channelId: String(channel.id), messageId: message.id, humanSubject: message.authorSubject, question: message.body });
-            if (helmAnswer.searchFiling?.mayFileAnswers) helmSearchFileJobs.push({ channelId: String(channel.id), channelTitle: channel.title, messageId: message.id, humanSubject: message.authorSubject, humanName: message.authorName ?? null, question: message.body, answer: helmAnswer.body, sources: helmAnswer.searchFiling.sources, provider: helmAnswer.searchFiling.provider, at: new Date(now()).toISOString() });
+            await recordHelmAnswer({ channel, config, customByHandle, rows, answered, message }, helm, helm === 'alone');
             continue;
           }
           if (!due.length) continue;
@@ -1706,10 +1692,7 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
           // records (bite H4) and filed to the miss queue only
           // when the composer left the question unanswered.
           if (helm === 'team') {
-            const helmAnswer = await helmAnswerFor({ channel, config, customByHandle, rows, answered, message });
-            insertSpecs.push(helmAnswerSpec({ tenantId: actor.tenantId, channelId: String(channel.id), message, due: 'team', body: helmAnswer.body }));
-            if (helmAnswer.fileMiss) helmMissJobs.push({ channelId: String(channel.id), messageId: message.id, humanSubject: message.authorSubject, question: message.body });
-            if (helmAnswer.searchFiling?.mayFileAnswers) helmSearchFileJobs.push({ channelId: String(channel.id), channelTitle: channel.title, messageId: message.id, humanSubject: message.authorSubject, humanName: message.authorName ?? null, question: message.body, answer: helmAnswer.body, sources: helmAnswer.searchFiling.sources, provider: helmAnswer.searchFiling.provider, at: new Date(now()).toISOString() });
+            await recordHelmAnswer({ channel, config, customByHandle, rows, answered, message }, 'team');
           }
           if (evaluation) {
             for (const p of due) {
@@ -1788,6 +1771,49 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
           .map((item) => ({ ...item, agents: item.agents.filter((seat) => won.has(`${item.message.id}|${seat}`)) }))
           .filter((item) => item.agents.length);
       }
+      // Vendor claims are committed first. A separate short Helm lease uses
+      // the existing tenant-scoped claims table to prevent concurrent searches.
+      // No external I/O runs inside a database transaction.
+      if (deferredHelmSearchJobs.length) {
+        trackFilingTail(Promise.resolve().then(async () => {
+          for (const { message, due, mark, job, fallback } of deferredHelmSearchJobs) {
+            try {
+              const won = await tx(actor, (client) => claimWorkItems(client, {
+                tenantId: actor.tenantId, claimedBy: actor.subject, at: now(),
+                ttlMs: HELM_SEARCH_CLAIM_TTL_MS,
+                items: [{ channelId: job.channelId, messageId: String(job.messageId), seats: ['helm'] }],
+              }));
+              if (!won.has(`${job.messageId}|helm`)) continue;
+              const searched = await helmSearchAnswer({
+                search: await loadHelmSearcher(), question: job.question,
+                ...(helmLogImpl ? { log: helmLogImpl } : {}),
+              });
+              const body = searched?.body ?? fallback.body;
+              const posted = await tx(actor, async (client) => {
+                const { row, replayed } = await insertMessage(client, helmAnswerSpec({
+                  tenantId: actor.tenantId, channelId: job.channelId, message, due, body,
+                }));
+                if (mark) await markHelmOnlyMessage(client, {
+                  tenantId: actor.tenantId, channelId: job.channelId, messageId: job.messageId, senderSubject: job.humanSubject,
+                });
+                return row && !replayed ? row : null;
+              });
+              if (!posted) continue;
+              publish(actor.tenantId, posted, publishImpl);
+              if (searched?.mayFileAnswers) {
+                const librarian = librarianImpl ?? createLibrarianStore(pool);
+                await fileHelmSearchAnswer(librarian, actor, {
+                  ...job, answer: body, sources: searched.sources, provider: searched.provider, at: new Date(now()).toISOString(),
+                }, librarianLogImpl ? { log: librarianLogImpl } : {});
+              } else if (!searched && fallback.fileMiss) {
+                await fileHelmUnansweredQuestion({ pool, tenantId: actor.tenantId, channelId: job.channelId, senderSubject: job.humanSubject, question: job.question, ...(helmLogImpl ? { log: helmLogImpl } : {}) });
+              }
+            } catch (error) {
+              console.error(`[envoy-mesh] deferred Helm search FAILED for tenant ${actor.tenantId}: ${error?.message ?? error} — vendor dispatch stands unchanged.`);
+            }
+          }
+        }));
+      }
       // Envoy 504 fix, bite B: everything from here to the return
       // used to run serially on this response path — every poll paid
       // the full filing tail before it could answer, which is part
@@ -1804,7 +1830,7 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
       // rejection — so a surprise throw is logged loudly here and
       // can neither crash the process nor skip the other group. The
       // wrappers' own contract says neither group can throw at all.
-      if (findingJobs.length || siteGuardJobs.length || siteGuardRateJobs.length || librarianJobs.length || namingJobs.size || incidentJobs.length || settleChannelIds.size || helmMissJobs.length || helmSearchFileJobs.length) {
+      if (findingJobs.length || siteGuardJobs.length || siteGuardRateJobs.length || librarianJobs.length || namingJobs.size || incidentJobs.length || settleChannelIds.size || helmMissJobs.length) {
         trackFilingTail((async () => {
           // Guard spine bite 3: witness every evaluation this poll produced
           // into the Guard findings feed, allows and refusals alike. This
@@ -1882,30 +1908,6 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
             }
           } catch (error) {
             console.error(`[envoy-mesh] maestro settle tail FAILED for tenant ${actor.tenantId}: ${error?.message ?? error} — the dispatch stands unchanged; settle lines and completion records wait for the next poll.`);
-          }
-          // Helm search filing (fix programme bite H5, DESIGN
-          // 3.3 and 4.3): every answer the search road served
-          // this poll — from a provider whose terms posture
-          // allows filing — files into the shared notebook
-          // through the Librarian, the one pen, under
-          // helm:<messageId>, so the same question later is
-          // answered from the record by the fact road instead
-          // of renting a second search. The store insert is
-          // on-conflict-do-nothing, so filing on every poll
-          // that observes the answer leaves exactly one dated
-          // entry. Same tail discipline as the groups above: a
-          // failure is logged loudly and changes nothing about
-          // the answer that was posted.
-          try {
-            if (helmSearchFileJobs.length) {
-              const librarian = librarianImpl ?? createLibrarianStore(pool);
-              const librarianOpts = librarianLogImpl ? { log: librarianLogImpl } : {};
-              for (const job of helmSearchFileJobs) {
-                await fileHelmSearchAnswer(librarian, actor, job, librarianOpts);
-              }
-            }
-          } catch (error) {
-            console.error(`[envoy-mesh] helm search filing tail FAILED for tenant ${actor.tenantId}: ${error?.message ?? error} — the dispatch stands unchanged; the shared notebook has a gap for this poll's search answers.`);
           }
           // Helm miss filing (fix programme bite H3, DESIGN
           // 3.3): every question Helm answered with the
@@ -2306,7 +2308,13 @@ export async function handleEnvoyMeshRoute({ request, response, requestUrl, acti
     const actor = await activeTenantActor(request);
     if (path === CHANNEL_CONFIG_PATH && request.method === 'GET') reply(200, { valid: true, ...await store.getConfig(actor, requestUrl.searchParams.get('channel_id')), discordBot: discordBotStatus(), slackBot: slackBotStatus() });
     else if (path === CHANNEL_CONFIG_PATH && request.method === 'POST') reply(200, { valid: true, ...await store.changeConfig(actor, await body()) });
-    else if (path === AGENT_WORK_PATH && request.method === 'GET') reply(200, { valid: true, ...await store.agentWork(actor, requestUrl.searchParams.get('providers')) });
+    else if (path === AGENT_WORK_PATH && request.method === 'GET') {
+      const result = await store.agentWork(actor, requestUrl.searchParams.get('providers'));
+      if (typeof request[ENVOY_DEFER] === 'function' && typeof store.drainFilingTail === 'function') {
+        request[ENVOY_DEFER](store.drainFilingTail());
+      }
+      reply(200, { valid: true, ...result });
+    }
     else if (path === AGENT_MESSAGES_PATH && request.method === 'POST') reply(200, { valid: true, ...await store.postAsAgent(actor, await body()) });
     else reply(405, { valid: false, code: 'METHOD_NOT_ALLOWED' });
   } catch (error) { failure(error, 'ENVOY_MESH_FAILED'); }

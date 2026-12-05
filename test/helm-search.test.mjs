@@ -250,6 +250,7 @@ const h5Row = (over) => ({
 function fakeHelmPool({ configBody, rows = [] }) {
   const state = { rows: [...rows], inserts: [], updates: [], misses: [] };
   let insertSeq = 0;
+  const claims = new Map();
   const client = {
     async query(text, vals = []) {
       const sql = String(text);
@@ -269,6 +270,18 @@ function fakeHelmPool({ configBody, rows = [] }) {
         return { rows: newestFirst.map((r) => ({ ch_id: H5_CHANNEL_ID, ch_slug: 'build', ch_title: 'Build', ch_kind: 'team', ...r })), rowCount: newestFirst.length };
       }
       if (sql.includes('from helmion.envoy_channels')) return { rows: [{ id: H5_CHANNEL_ID, slug: 'build', title: 'Build', kind: 'team' }], rowCount: 1 };
+      if (sql.startsWith('insert into helmion.envoy_work_claims')) {
+        const won = [];
+        for (let i = 0; i + 6 < vals.length; i += 7) {
+          const key = `${vals[i]}|${vals[i + 2]}|${vals[i + 3]}`;
+          const live = claims.get(key);
+          if (!live || live <= vals[i + 5]) {
+            claims.set(key, vals[i + 6]);
+            won.push({ message_id: vals[i + 2], seat: vals[i + 3] });
+          }
+        }
+        return { rows: won, rowCount: won.length };
+      }
       if (sql.startsWith('insert into helmion.helm_kb_misses')) {
         state.misses.push({ tenantId: vals[0], channelId: vals[1], senderSubject: vals[2], question: vals[3] });
         return { rows: [], rowCount: 1 };
@@ -414,6 +427,38 @@ test('mesh on fakes: an Exa-posture answer posts with citations and files nothin
   assert.ok(helmInserts(state)[0].body.includes('Sources: Oslo — Encyclopaedia (https://example.no/oslo)'), 'with its citations');
   assert.equal(state.misses.length, 0, 'an answered question files no miss');
   assert.equal(filedHelmAnswers.length, 0, 'and no filing: Exa\u2019s terms bar the derived record (helm-search.mjs)');
+});
+
+test('slow Helm search never delays vendor work or causes duplicate search claims', async () => {
+  const ask = h5Row({ body: '@all what is the capital of Norway?' });
+  const { pool, state } = fakeHelmPool({ configBody: h5Config(), rows: [ask] });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let calls = 0;
+  const searcher = { searchWeb: async () => { calls += 1; await held; return fakeSearcher().searchWeb(); } };
+  const extra = { helmSearchImpl: async () => searcher, helmEntriesReadImpl: async () => [] };
+  const first = h5Mesh(pool, extra);
+  const second = h5Mesh(pool, extra);
+  let timeout;
+  try {
+    const result = await Promise.race([
+      first.mesh.agentWork(H5_DEVICE, 'claude'),
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('vendor dispatch waited for Helm search')), 1000); }),
+    ]);
+    assert.equal(result.work.length, 1);
+    assert.deepEqual(result.work[0].agents, ['claude']);
+    const retry = await second.mesh.agentWork(H5_DEVICE, 'claude');
+    assert.equal(retry.work.length, 0, 'the original vendor lease is not duplicated');
+    assert.equal(helmInserts(state).length, 0, 'search has not finished');
+  } finally {
+    clearTimeout(timeout);
+    release();
+    await Promise.all([first.mesh.drainFilingTail(), second.mesh.drainFilingTail()]);
+  }
+  assert.equal(calls, 1, 'concurrent polls rent only one Helm search');
+  assert.equal(helmInserts(state).length, 1);
+  assert.equal(helmInserts(state)[0].metadata.helm.due, 'team');
+  assert.ok(helmInserts(state)[0].body.includes('Sources:'));
 });
 
 // ------------------------------------------------------------ the store on Postgres
