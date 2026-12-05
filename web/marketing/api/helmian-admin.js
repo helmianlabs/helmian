@@ -9,6 +9,8 @@ import { createAgentTaskWorker } from '../helmian-admin/src/cora/agent-task-work
 import { createArtifactExecutionWorker } from '../helmian-admin/src/cora/artifact-execution-worker.mjs';
 import { createConnectorOutboundWorker } from '../helmian-admin/src/cora/connector-outbound-worker.mjs';
 import pg from 'pg';
+import { waitUntil } from '@vercel/functions';
+import { ENVOY_DEFER } from '../helmian-admin/src/cloud/envoy-mesh.mjs';
 
 const REQUIRED = ['HELMION_DATABASE_URL', 'HELMION_EXPECTED_ENDPOINT_ID', 'HELMION_ADMIN_ISSUER', 'HELMION_ADMIN_CLIENT_ID', 'HELMION_ADMIN_REDIRECT_URI', 'HELMION_ADMIN_SESSION_SECRET'];
 let state = null;
@@ -52,6 +54,7 @@ export default async function handler(req, res) {
   const path = restorePath(req.url);
   if (!path) { res.statusCode = 404; res.end('{"valid":false,"code":"ADMIN_ROUTE_NOT_FOUND"}'); return; }
   req.url = path;
+  req[ENVOY_DEFER] = waitUntil;
   let booted;
   try { booted = await boot(); } catch { res.statusCode = 503; res.setHeader('content-type', 'application/json'); res.end('{"valid":false,"code":"ADMIN_BOOT_FAILED"}'); return; }
   if (booted.missing) { res.statusCode = 503; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ valid: false, code: 'ADMIN_NOT_CONFIGURED', missing: booted.missing })); return; }
