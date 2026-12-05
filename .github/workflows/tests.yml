@@ -106,3 +106,16 @@ jobs:
       - name: Hands suite
         working-directory: hands-mcp
         run: node --test test/*.test.mjs
+
+  session-executor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Session executor unit tests
+        working-directory: deploy/hetzner/session-executor
+        run: node test-session-executor.mjs && node test-session-api.mjs
+
