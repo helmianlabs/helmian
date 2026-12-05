@@ -1778,12 +1778,14 @@ export function createEnvoyMesh({ pool, now = () => Date.now(), publishImpl = nu
         trackFilingTail(Promise.resolve().then(async () => {
           for (const { message, due, mark, job, fallback } of deferredHelmSearchJobs) {
             try {
-              const won = await tx(actor, (client) => claimWorkItems(client, {
-                tenantId: actor.tenantId, claimedBy: actor.subject, at: now(),
-                ttlMs: HELM_SEARCH_CLAIM_TTL_MS,
-                items: [{ channelId: job.channelId, messageId: String(job.messageId), seats: ['helm'] }],
+              const { wonKeys } = await tx(actor, async (client) => ({
+                wonKeys: [...await claimWorkItems(client, {
+                  tenantId: actor.tenantId, claimedBy: actor.subject, at: now(),
+                  ttlMs: HELM_SEARCH_CLAIM_TTL_MS,
+                  items: [{ channelId: job.channelId, messageId: String(job.messageId), seats: ['helm'] }],
+                })],
               }));
-              if (!won.has(`${job.messageId}|helm`)) continue;
+              if (!wonKeys.includes(`${job.messageId}|helm`)) continue;
               const searched = await helmSearchAnswer({
                 search: await loadHelmSearcher(), question: job.question,
                 ...(helmLogImpl ? { log: helmLogImpl } : {}),
