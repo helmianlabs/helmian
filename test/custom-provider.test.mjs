@@ -264,7 +264,8 @@ test('the NDJSON bridge routes a turn through a custom provider sent in the payl
       })}\n`);
     });
   } finally {
-    child.kill();
+    if (!child.killed) child.kill();
+    await new Promise((resolve) => child.once('close', resolve));
     server.close();
   }
 
