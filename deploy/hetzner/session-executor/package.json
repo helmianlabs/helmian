@@ -1,0 +1,12 @@
+{
+  "dependencies": {
+    "puppeteer-core": "24.43.1"
+  },
+  "description": "Box session executor dependencies (Bite 7: puppeteer-core drives the system Chrome for Testing over CDP; no browser download).",
+  "name": "helmian-session-executor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test-session-executor.mjs && node test-session-api.mjs"
+  }
+}
