@@ -130,6 +130,7 @@ export function createBridge({ cloud, token, provider = null, fetchImpl = fetch,
     // unscoped routes, exactly as before.
     const res = await fetchImpl(`${cloud}/api/admin/envoy/bridge/${provider ? `${provider}/` : ''}${path}`, {
       method,
+      ...(method === 'GET' ? { signal: AbortSignal.timeout(15_000) } : {}),
       headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });

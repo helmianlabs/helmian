@@ -28,6 +28,8 @@
 //   HELMIAN_CLOUD               default https://helmian.cloud
 //   HEALTH_PORT / HEALTH_HOST   default 8096 on 0.0.0.0 inside the container; publish it as 127.0.0.1:8096 only
 import http from 'node:http';
+import { createBridgePolling } from './poll-scheduler.mjs';
+let polling = null;
 import { createBridge, envoyBridgeToken, normalizeSlackEvent, outboundMode } from './bridge-core.mjs';
 
 const cloud = process.env.HELMIAN_CLOUD || 'https://helmian.cloud';
@@ -102,7 +104,8 @@ async function handleEnvelope(ws, raw) {
   evt.channelName = await channelName(evt.channelId);
   evt.teamName = await teamName(evt.teamId);
   const reply = botToken ? (text) => postMessage(evt.channelId, text) : null;
-  await bridge.onSlackMessage(evt, { reply });
+  const result = await bridge.onSlackMessage(evt, { reply });
+  if (result?.linked || result?.mirrored) polling?.wake();
 }
 
 async function connectOnce() {
@@ -131,27 +134,19 @@ async function runSocket() {
 
 async function main() {
   if (!bridge) { log('HELMIAN_ENVOY_BRIDGE_TOKEN_SLACK / HELMIAN_ENVOY_BRIDGE_TOKEN are not set; idle.'); return; }
-  try { await bridge.refreshLinks(); health.cloud = 'ok'; log(`cloud ok, ${bridge.links.length} linked channel(s)`); }
-  catch (e) { health.cloud = `error: ${e.message}`; log('cloud check failed:', e.message); }
-  setInterval(() => { bridge.refreshLinks().then(() => { health.cloud = 'ok'; }).catch((e) => { health.cloud = `error: ${e.message}`; }); }, 30_000).unref();
-  // Named outbound needs only the cloud + the bot token (no socket), so
-  // it runs even while the socket is down; without a bot token it stays
-  // off and says so, here and on /healthz.
-  if (botToken) {
-    let busy = false;
-    setInterval(async () => {
-      if (busy) return;
-      busy = true;
-      try { await bridge.pumpOutbound({ postMessage: postSlackMessage }); }
-      catch (e) { bridge.stats.errors += 1; bridge.stats.lastError = e.message; log('outbound failed:', e.message); }
-      finally { busy = false; }
-    }, 2000).unref();
-  } else {
-    log('SLACK_BOT_TOKEN is not set; named outbound is off (outbound: webhook-only). Envoy messages reach Slack only through the webhook pipe.');
-  }
+  if (!appToken && !botToken) { log('Slack credentials not configured; idle.'); return; }
+  polling = createBridgePolling({
+    refreshLinks: () => bridge.refreshLinks(),
+    pumpOutbound: () => bridge.pumpOutbound({ postMessage: postSlackMessage }),
+    hasLinks: () => bridge.links.length > 0,
+    canOutbound: () => Boolean(botToken),
+    onRefresh: error => { health.cloud = error ? `error: ${error.message}` : 'ok'; if (error) log('cloud check failed:', error.message); },
+    onError: error => { bridge.stats.errors += 1; bridge.stats.lastError = error.message; log('outbound failed:', error.message); },
+  });
+  polling.start();
   if (!appToken) { log('SLACK_APP_TOKEN is not set; waiting. Add it to app.env and restart.'); return; }
   void runSocket();
 }
 
 main().catch((e) => { log('fatal:', e.message); process.exitCode = 1; });
-process.on('SIGTERM', () => process.exit(0));
+process.on('SIGTERM', () => { polling?.stop(); process.exit(0); });
