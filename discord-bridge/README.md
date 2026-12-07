@@ -87,3 +87,7 @@ in `tool_connections` and a real `tools/list` probe receipt.
 
 `npm run test:discord-bridge` from the repo root; the MCP tools are covered
 by `test/discord-mcp-tools.test.mjs` in root `npm test`.
+
+## Polling budget
+
+Inbound remains event-driven. The bridge refreshes links every five minutes, never polls outbound with zero links, and checks outbound at most every 30 seconds during activity or every two minutes when idle. A confirmed link or mirrored inbound message wakes the same scheduler without bypassing its minimum interval or failure backoff. Failed cloud requests back off for five to fifteen minutes. Scheduled cloud work is single-flight, and GET requests time out after 15 seconds. Rebuild and restart the Hetzner bridge container to apply this change; deploying Vercel alone does not update it.

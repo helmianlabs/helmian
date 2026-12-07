@@ -13,6 +13,8 @@
 //   STATE_DIR                   default /data
 //   HEALTH_PORT / HEALTH_HOST   default 8095 on 0.0.0.0 inside the container; publish it as 127.0.0.1:8095 only
 import http from 'node:http';
+import { createBridgePolling } from './poll-scheduler.mjs';
+let polling = null;
 import { createBridge, envoyBridgeToken } from './bridge-core.mjs';
 
 const cloud = process.env.HELMIAN_CLOUD || 'https://helmian.cloud';
@@ -32,11 +34,9 @@ http.createServer((req, res) => {
 
 async function main() {
   if (!bridge) { log('HELMIAN_ENVOY_BRIDGE_TOKEN_DISCORD / HELMIAN_ENVOY_BRIDGE_TOKEN are not set; idle.'); return; }
-  await bridge.load();
-  try { await bridge.refreshLinks(); health.cloud = 'ok'; log(`cloud ok, ${bridge.links.length} linked channel(s)`); }
-  catch (e) { health.cloud = `error: ${e.message}`; log('cloud check failed:', e.message); }
   if (!discordToken) { log('DISCORD_BOT_TOKEN is not set; waiting. Add it to app.env and restart.'); return; }
 
+  await bridge.load();
   const { Client, GatewayIntentBits, Partials, PermissionFlagsBits, ChannelType } = await import('discord.js');
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildWebhooks], partials: [Partials.Channel] });
 
@@ -58,24 +58,25 @@ async function main() {
     health.discord = 'ready'; health.botUser = client.user.tag; health.guilds = client.guilds.cache.size;
     health.inviteUrl = `https://discord.com/oauth2/authorize?client_id=${client.user.id}&scope=bot&permissions=${(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages | PermissionFlagsBits.ReadMessageHistory | PermissionFlagsBits.ManageWebhooks).toString()}`;
     log(`gateway ready as ${client.user.tag} in ${health.guilds} server(s)`);
+    polling?.wake();
   });
   client.on('guildCreate', () => { health.guilds = client.guilds.cache.size; });
-  client.on('messageCreate', (msg) => { bridge.onDiscordMessage(msg, { canManage }).catch((e) => { bridge.stats.errors += 1; bridge.stats.lastError = e.message; log('inbound failed:', e.message); }); });
+  client.on('messageCreate', (msg) => { bridge.onDiscordMessage(msg, { canManage }).then(result => { if (result?.linked || result?.mirrored) polling?.wake(); }).catch((e) => { bridge.stats.errors += 1; bridge.stats.lastError = e.message; log('inbound failed:', e.message); }); });
   client.on('error', (e) => log('gateway error:', e.message));
   client.on('shardDisconnect', () => { health.discord = 'reconnecting'; });
   client.on('shardResume', () => { health.discord = 'ready'; });
   await client.login(discordToken);
 
-  setInterval(() => { bridge.refreshLinks().then(() => { health.cloud = 'ok'; }).catch((e) => { health.cloud = `error: ${e.message}`; }); }, 30_000).unref();
-  let busy = false;
-  setInterval(async () => {
-    if (busy || health.discord !== 'ready' || !bridge.links.length) return;
-    busy = true;
-    try { await bridge.pumpOutbound({ getWebhook }); }
-    catch (e) { bridge.stats.errors += 1; bridge.stats.lastError = e.message; log('outbound failed:', e.message); }
-    finally { busy = false; }
-  }, 2000);
+  polling = createBridgePolling({
+    refreshLinks: () => bridge.refreshLinks(),
+    pumpOutbound: () => bridge.pumpOutbound({ getWebhook }),
+    hasLinks: () => bridge.links.length > 0,
+    canOutbound: () => health.discord === 'ready',
+    onRefresh: error => { health.cloud = error ? `error: ${error.message}` : 'ok'; if (error) log('cloud check failed:', error.message); },
+    onError: error => { bridge.stats.errors += 1; bridge.stats.lastError = error.message; log('outbound failed:', error.message); },
+  });
+  polling.start();
 }
 
 main().catch((e) => { log('fatal:', e.message); process.exitCode = 1; });
-process.on('SIGTERM', () => process.exit(0));
+process.on('SIGTERM', () => { polling?.stop(); process.exit(0); });
