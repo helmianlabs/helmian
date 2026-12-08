@@ -12,17 +12,29 @@ Licensor:             DairyForge LLC
 Licensed Work:        Helmian 0.1.0
                       The Licensed Work is (c) 2026 DairyForge LLC
 
-Additional Use Grant: None.
+Additional Use Grant: You may make production use of the Licensed Work,
+                      including self-hosting it, free of charge, for your own
+                      personal use or for the internal business operations of
+                      you or your organization, provided that you do not:
 
-                      The Terms below already grant you the right to copy,
-                      modify, create derivative works, redistribute, and make
-                      NON-PRODUCTION use of the Licensed Work. You may download
-                      it and evaluate it locally at no charge.
+                      (a) sell, resell, rent, lease, or sublicense for a fee
+                          the Licensed Work or a derivative work of it;
+                      (b) offer the Licensed Work or a derivative work of it
+                          to third parties as a hosted, managed, or
+                          software-as-a-service offering, whether paid or
+                          free; or
+                      (c) include the Licensed Work or a derivative work of it
+                          in a product or service that you provide to others
+                          for a fee.
 
-                      Production use and resale are not granted. To run the
-                      Licensed Work in production, to offer it to others as a
-                      service, or to resell or sublicense it, you must obtain a
-                      separate paid commercial license from DairyForge LLC.
+                      "Your organization" includes any entity that controls,
+                      is controlled by, or is under common control with it.
+                      Contractors may run the Licensed Work for you, solely on
+                      your behalf. This grant does not cover any file or
+                      directory that is marked as Enterprise Edition and
+                      licensed under separate terms. For any production use
+                      not granted here, you must obtain a commercial license
+                      from DairyForge LLC.
 
 Change Date:          2030-07-29
 
