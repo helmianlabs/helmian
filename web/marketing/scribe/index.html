@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helmian Scribe — Free Mac &amp; Browser Setup</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0d131f; color: #f3f6fb; line-height: 1.5; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 48px 24px 80px; }
+    .pill { display: inline-block; padding: 4px 12px; border-radius: 999px; background: #182742; color: #9ec5ff; font-size: 13px; font-weight: 600; }
+    h1 { font-size: 40px; line-height: 1.15; margin: 16px 0 12px; }
+    .lead { font-size: 18px; color: #c4d0e2; max-width: 720px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 14px; margin: 28px 0 40px; }
+    .btn { display: inline-block; padding: 14px 22px; border-radius: 10px; text-decoration: none; font-weight: 700; }
+    .btn-primary { background: #4da3ff; color: #08111e; }
+    .btn-secondary { background: #192438; color: #f3f6fb; border: 1px solid #2d3e5e; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin: 24px 0 40px; }
+    .card { background: #141e30; border: 1px solid #253654; border-radius: 14px; padding: 20px; }
+    .card h2, .card h3 { margin: 0 0 8px; font-size: 19px; }
+    .card p { margin: 0; color: #c4d0e2; font-size: 15px; }
+    ol { padding-left: 20px; color: #d6e0ef; }
+    li { margin-bottom: 10px; }
+    code { background: #1d2b44; padding: 2px 6px; border-radius: 6px; color: #a7d0ff; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <span class="pill">Free Download &middot; Scribe + Guard</span>
+    <h1>Helmian Scribe for Mac &amp; Safari</h1>
+    <p class="lead">Download and install the free Scribe package with Helmian Guard, memory tools, config dashboard setup, and Mac Safari support.</p>
+
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/helmianlabs/scribe/actions">Download Mac Bundle (Free)</a>
+      <a class="btn btn-secondary" href="https://scribemem.helmian.cloud">Open Scribe Memory UI</a>
+      <a class="btn btn-secondary" href="https://helmian.cloud/guard">Helmian Guard Page</a>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>What Is Included</h2>
+        <p>Scribe spoke tools, Safari browser bridge support, Helmian Guard extension integration, and a config helper for AI keys, logins, and Neon free-tier database setup.</p>
+      </div>
+      <div class="card">
+        <h3>Walkthrough &amp; Setup</h3>
+        <p>Unzip the Mac package, run the installer script, connect your AI keys or OAuth logins and Neon database details, and enable the Guard extension in Safari or Chrome.</p>
+      </div>
+    </div>
+
+    <h2>Quick Install Steps</h2>
+    <ol>
+      <li>Download the latest <code>scribe-mac-bundle</code> artifact from GitHub Actions on <code>helmianlabs/scribe</code>.</li>
+      <li>Extract the archive on your Mac and run <code>./install-mac.sh</code>.</li>
+      <li>Run <code>node ./scribe-config-dashboard.mjs</code> to save your AI provider keys, credentials, and Neon free-tier tenant settings.</li>
+      <li>Open Helmian Guard and connect to <code>https://scribe.dairyforge.com/mcp</code> or <code>https://scribemem.helmian.cloud</code>.</li>
+    </ol>
+  </div>
+</body>
+</html>
