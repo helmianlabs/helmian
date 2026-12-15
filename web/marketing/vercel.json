@@ -4,6 +4,16 @@
   "trailingSlash": false,
   "rewrites": [
     {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "scribe.helmian.cloud"
+        }
+      ],
+      "destination": "/scribe/index.html"
+    },
+    {
       "source": "/mcp",
       "destination": "/api/helmian-admin?__p=/mcp"
     },
