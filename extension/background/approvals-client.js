@@ -326,7 +326,17 @@ export async function decideApproval(storage, id, verdict, { fetchImpl, now = Da
  */
 export async function pollApprovals(storage, { fetchImpl, now = Date.now(), force = false } = {}) {
   const state = await getApprovalsState(storage);
-  if (state.session !== 'in') return { skipped: 'signed-out', count: 0, session: 'out' };
+  // Signed out is remembered, but it is not proof. The door session lives
+  // in the browser's own cookie jar (HttpOnly, 30 days), and Troy can sign
+  // in on the door's own approvals page, or the stored state can say 'out'
+  // while that cookie is still good. The pop-up's opening ask is forced, so
+  // a forced poll asks the door once even while signed out: if the cookie
+  // is still good the door answers with the list and the state becomes
+  // signed in, and the pop-up hides the passphrase form. If the door
+  // answers with its login page the state stays signed out and the form
+  // shows. The quiet alarm poll (never forced) still skips while signed
+  // out, so nothing polls the door in the background for a signed-out user.
+  if (state.session !== 'in' && !force) return { skipped: 'signed-out', count: 0, session: 'out' };
   if (!force && state.nextAt && now < state.nextAt) return { skipped: 'not-due', count: state.count, session: 'in' };
   const r = await fetchApprovalsView(storage, { fetchImpl, now });
   const after = await getApprovalsState(storage);
