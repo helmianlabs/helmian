@@ -21,6 +21,7 @@ import {
   getApprovalsState,
   pollApprovals,
   badgeTextFor,
+  approvalsView,
 } from '../background/approvals-client.js';
 
 const NOW = 1_700_000_000_000;
@@ -139,4 +140,50 @@ test('a stored doorUrl naming the Scribe door is treated as unset and the poll g
   assert.equal(r.ok, true);
   assert.equal(calls.length, 1);
   assert.ok(calls[0].url.startsWith('https://door.helmian.cloud/'), `poll went to ${calls[0].url}`);
+});
+
+// ─── Signed-out is remembered, not proven (pop-up passphrase form, Dec 18) ───
+// The pop-up hides the Helmian passphrase form only when the stored session
+// is 'in'. The door session itself is the browser's HttpOnly cookie, which
+// can be good while the stored state says 'out' (signed in on the door's
+// own page, or a stored 'out' left behind). The pop-up opens with a forced
+// view ask, so a forced poll must ask the door even while signed out.
+
+const LOGIN_PAGE = '<html><body><form method="POST" action="/approvals/login"><input name="passphrase" type="password"></form></body></html>';
+
+test('a forced poll while signed out asks the door, and a good cookie signs the state back in', async () => {
+  const storage = fakeStorage({ [APPROVALS_STATE_KEY]: { session: 'out', items: [], count: 0 } });
+  const { fetchImpl, calls } = fakeFetch([{ status: 200, text: EMPTY_PAGE }]);
+  const r = await pollApprovals(storage, { fetchImpl, now: NOW, force: true });
+  assert.equal(calls.length, 1, 'the forced poll asked the door while signed out');
+  assert.ok(calls[0].url.endsWith('/approvals'), `asked ${calls[0].url}`);
+  assert.equal(r.session, 'in');
+  const s = await getApprovalsState(storage);
+  assert.equal(s.session, 'in', 'the door answered with its list, so the session is in');
+  assert.equal(approvalsView(s).session, 'in', 'the view the pop-up renders says signed in, so the passphrase form hides');
+});
+
+test('a forced poll while signed out that gets the login page stays signed out', async () => {
+  const storage = fakeStorage({ [APPROVALS_STATE_KEY]: { session: 'out', items: [], count: 0 } });
+  const { fetchImpl, calls } = fakeFetch([{ status: 200, text: LOGIN_PAGE }]);
+  const r = await pollApprovals(storage, { fetchImpl, now: NOW, force: true });
+  assert.equal(calls.length, 1);
+  assert.equal(r.session, 'out');
+  assert.equal((await getApprovalsState(storage)).session, 'out', 'no cookie: the passphrase form stays');
+});
+
+test('a forced poll while signed out that cannot reach the door stays signed out', async () => {
+  const storage = fakeStorage({ [APPROVALS_STATE_KEY]: { session: 'out', items: [], count: 0 } });
+  const { fetchImpl } = fakeFetch([{ throw: new Error('offline') }]);
+  const r = await pollApprovals(storage, { fetchImpl, now: NOW, force: true });
+  assert.equal(r.ok, false);
+  assert.equal((await getApprovalsState(storage)).session, 'out', 'a network failure never invents a session');
+});
+
+test('an unforced poll while signed out still asks the door nothing', async () => {
+  const storage = fakeStorage({ [APPROVALS_STATE_KEY]: { session: 'out', items: [], count: 0 } });
+  const { fetchImpl, calls } = fakeFetch();
+  const r = await pollApprovals(storage, { fetchImpl, now: NOW });
+  assert.equal(r.skipped, 'signed-out');
+  assert.equal(calls.length, 0, 'the background alarm stays quiet while signed out');
 });

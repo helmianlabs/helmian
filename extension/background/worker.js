@@ -872,7 +872,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (type === 'helmion:approvals-view') {
       const force = message.options && message.options.force === true;
       runApprovalsPoll({ force })
-        .then(async () => sendResponse({ ok: true, view: approvalsView(await getApprovalsState(ledger)) }))
+        .then(async () => {
+          // A forced ask (the pop-up opening) can find a good door cookie
+          // while the stored state said signed out; the quiet poll alarm
+          // must then be running, as it is after a sign-in in the pop-up.
+          await syncApprovalsAlarm();
+          sendResponse({ ok: true, view: approvalsView(await getApprovalsState(ledger)) });
+        })
         .catch((error) => sendResponse({ ok: false, error: error?.message || String(error) }));
       return true;
     }
