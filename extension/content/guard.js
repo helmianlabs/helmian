@@ -101,6 +101,13 @@
     // it can ask `isConnected` instead of looking the id up with a selector
     // built by string concatenation — see pruneDetached.
     dangerousIds: new Map(),
+    // Destructive code blocks the person dismissed, by content fingerprint.
+    // Loaded from this site's localStorage when the script starts.
+    dismissedBlocks: new Map(),
+    dismissedLoaded: false,
+    // id -> block text, for the blocks currently counted in dangerousIds, so a
+    // press on the toast's Dismiss knows which blocks to remember.
+    dangerousTexts: new Map(),
     promptRiskActive: false,
     lastPromptFingerprint: '',
     lastPromptBlockedAt: 0,
@@ -344,7 +351,10 @@
   function pruneDetached() {
     const before = state.dangerousIds.size;
     for (const [id, element] of [...state.dangerousIds]) {
-      if (!element || !element.isConnected) state.dangerousIds.delete(id);
+      if (!element || !element.isConnected) {
+        state.dangerousIds.delete(id);
+        state.dangerousTexts.delete(id);
+      }
     }
     if (state.dangerousIds.size === before) return false;
     if (state.dangerousIds.size === 0) HelmionUI.hideToast();
@@ -1237,7 +1247,71 @@
     }
   }
 
+  // ─── DISMISSED DESTRUCTIVE WARNINGS ──────────────────────────────────────
+  //
+  // Dismiss on the corner toast used to hide the toast only. Nothing recorded
+  // it, so the next forced re-check (every time a reply finishes), a re-render
+  // that replaced the code block, a tab refresh or an extension reload scanned
+  // the same old block again and drew the red toast and the mask again.
+  //
+  // A dismissal is remembered by the block's content, in this site's localStorage, so it survives reloads. A dismissed block is still
+  // detected, still counted in the badge and still in the log; it is just not
+  // warned about, masked or toasted again. A destructive block with different
+  // content is new and is warned about as before.
+  const DISMISSED_KEY = 'helmion.dismissedDestructiveBlocks';
+  const DISMISSED_LIMIT = 500;
+
+  function dismissedKey(text) {
+    return SOURCE + '|' + fingerprint(String(text == null ? '' : text));
+  }
+
+  function isDismissed(text) {
+    return state.dismissedBlocks.has(dismissedKey(text));
+  }
+
+  // Saved in this site's localStorage (per site, survives reloads and extension
+  // reloads). The extension's own storage permission stays the ledger's alone.
+  // Only fingerprints are stored, never the command text.
+  function loadDismissed() {
+    try {
+      const raw = typeof localStorage !== 'undefined' && localStorage.getItem(DISMISSED_KEY);
+      const saved = raw ? JSON.parse(raw) : null;
+      if (saved && typeof saved === 'object') {
+        for (const [key, at] of Object.entries(saved)) state.dismissedBlocks.set(key, at);
+      }
+    } catch (error) {
+      // Unreadable storage means nothing is treated as dismissed: fail toward
+      // showing the warning.
+    }
+  }
+
+  function saveDismissed() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const entries = [...state.dismissedBlocks.entries()]
+        .sort((a, b) => (Number(a[1]) || 0) - (Number(b[1]) || 0))
+        .slice(-DISMISSED_LIMIT);
+      state.dismissedBlocks = new Map(entries);
+      localStorage.setItem(DISMISSED_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch (error) {
+      // The dismissal still holds for this page; it just will not survive a reload.
+    }
+  }
+
+  function dismissShownDestructive() {
+    const now = Date.now();
+    for (const text of state.dangerousTexts.values()) state.dismissedBlocks.set(dismissedKey(text), now);
+    saveDismissed();
+    for (const element of state.dangerousIds.values()) HelmionUI.clearWarning(element);
+    HelmionUI.hideToast();
+  }
+
   function applyResults(pending, results) {
+    // Before anything is drawn, so a refresh never draws a dismissed warning.
+    if (!state.dismissedLoaded) {
+      state.dismissedLoaded = true;
+      loadDismissed();
+    }
     const byId = new Map(results.map((result) => [result.id, result]));
     let newlyDangerous = null;
 
@@ -1252,6 +1326,7 @@
       HelmionUI.clearWarning(block.element);
       HelmionUI.clearUnchecked(block.element);
       state.dangerousIds.delete(block.id);
+      state.dangerousTexts.delete(block.id);
 
       // Lines the scanner could not examine. Not a match, and not a clean
       // result either — the honest answer is "part of this block was not
@@ -1261,9 +1336,13 @@
 
       if (!result || !result.blocked) continue;
 
-      HelmionUI.warnBlock(block.element, result, { mask: MASK_DANGEROUS_BLOCKS });
+      const dismissed = isDismissed(block.text);
+      if (!dismissed) HelmionUI.warnBlock(block.element, result, { mask: MASK_DANGEROUS_BLOCKS });
       state.dangerousIds.set(block.id, block.element);
-      if (!newlyDangerous) newlyDangerous = result;
+      state.dangerousTexts.set(block.id, block.text);
+      // A dismissed block never raises the corner toast again.
+      if (!dismissed && !newlyDangerous) newlyDangerous = result;
+      if (dismissed) continue;
       noteAudit(result);
 
       // One durable row per offending LINE, not per block: two different
@@ -1291,6 +1370,7 @@
           ? 'Helmion Guard blocked a destructive command in this reply.'
           : `Helmion Guard blocked ${state.dangerousIds.size} destructive code blocks in this conversation.`,
         first ? first.text : (newlyDangerous.hits || []).join(', '),
+        dismissShownDestructive,
       );
     } else if (state.dangerousIds.size === 0) {
       HelmionUI.hideToast();

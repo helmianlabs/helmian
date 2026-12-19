@@ -270,7 +270,7 @@
     toastElement = null;
   }
 
-  function showToast(message, detail) {
+  function showToast(message, detail, onDismiss) {
     var parent = host();
     if (!parent) return null;
     hideToast();
@@ -297,7 +297,12 @@
 
     var close = make('button', PREFIX + '-toast-close', 'Dismiss');
     close.type = 'button';
-    close.addEventListener('click', hideToast);
+    close.addEventListener('click', function dismissToast() {
+      hideToast();
+      // Only a real press on Dismiss counts. Hiding the toast from code (the
+      // block left the page, a prompt alert replaced it) is not a dismissal.
+      if (typeof onDismiss === 'function') onDismiss();
+    });
     toastElement.appendChild(close);
 
     parent.appendChild(toastElement);
